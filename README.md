@@ -1,8 +1,11 @@
 # ContextCache
 
-Repository-intelligence engine for MemSQL/SingleStore. Given a Jira ticket
-in a text file, it turns your repo, its comments, and its Git history into
-a compact evidence-backed Markdown prompt for a downstream coding LLM.
+Repository-intelligence engine. Given a Jira ticket in a text file, it
+turns a C/C++ repo, its comments, and its Git history into a compact
+evidence-backed Markdown prompt for a downstream coding LLM.
+
+Backed by a local SingleStore instance for full-text search over code,
+comments, and commits.
 
 ```
 Repository + code comments + Git history + Jira ticket
@@ -19,20 +22,42 @@ Repository + code comments + Git history + Jira ticket
 
 ## Requirements
 
-- Linux (developed on Ubuntu 22.04)
+- Linux (developed on Ubuntu 22.04; other distros should work)
 - g++ 11 or newer (C++20)
 - CMake 3.16+
-- A running SingleStore/MemSQL instance you can connect to
-- Git in `PATH` (used to read commit history from the target repo)
+- `git` on `PATH` — used to read the target repo's commit history
+- A local SingleStore cluster reachable on `127.0.0.1:3306`
 
-Install the system packages once:
+Install the C++ dependencies once. On Debian/Ubuntu:
 
 ```bash
 sudo apt install -y cmake libmariadb-dev libmysqlcppconn-dev
 ```
 
+On Fedora/RHEL the equivalent is roughly `cmake mariadb-connector-c-devel
+mysql-connector-cpp-devel`; on Arch, `cmake mariadb-libs mysql-connector-c++`.
+Package names vary by distro — the two things you need are (a) the
+MariaDB/MySQL C client dev headers, and (b) MySQL Connector/C++ (linked
+as `-lmysqlcppconn`).
+
 The `nlohmann/json` single-header dependency is vendored under
-`third_party/`.
+`third_party/` — no extra install for that.
+
+### SingleStore setup
+
+Bring up a local SingleStore cluster listening on port 3306 using
+whatever mechanism you normally use (dev image, standalone install,
+etc.). Any 8.x/9.x/10.x/11.x cluster with columnstore + FULLTEXT
+support should work; tested on 11.0.
+
+Connect with any MySQL-protocol client and create the database once:
+
+```sql
+CREATE DATABASE IF NOT EXISTS contextcache;
+```
+
+The five tables (`files`, `code_chunks`, `code_comments`, `commits`,
+`commit_files`) are created automatically on first `cc index`.
 
 ## Build
 
@@ -81,18 +106,15 @@ Key fields:
 }
 ```
 
-Point `repository.root` at the codebase you want indexed. Widen or narrow
-the `exclude` list to fit its layout. The shipped defaults are tuned for
-the MemSQL tree.
+Point `repository.root` at the C/C++ codebase you want indexed.
 
-Create the target database once:
-
-```bash
-memclient 3306 -e "CREATE DATABASE IF NOT EXISTS contextcache;"
-```
-
-The tables (`files`, `code_chunks`, `code_comments`, `commits`,
-`commit_files`) are created automatically on first run.
+The shipped `exclude` list covers commonly noisy directories: `.git`,
+build outputs (`build`, `out`, `dist`, `target`, `cmake-build-*`),
+vendored deps (`third_party`, `vendor`, `vcpkg`, `vcpkg_installed`,
+`node_modules`), and tool caches (`.cache`, `.mypy_cache`,
+`.pytest_cache`, `docs`). Add anything else specific to your repo —
+generated code trees, non-C++ subprojects, etc. Run `cc scan` to see
+what's currently making it in.
 
 ## Use
 
@@ -137,9 +159,10 @@ Inspect retrieval without writing outputs:
 
 `cc prepare`, `cc inspect`, and `cc index` all auto-restore from
 `.contextcache/snapshot/` when the DB is empty but a snapshot exists —
-this is what makes `memstart` (which wipes the SingleStore data dir by
-default) painless. After any indexing change, a fresh snapshot is
-written automatically.
+useful when your SingleStore cluster gets rebuilt (some dev workflows
+wipe the data dir on each restart) so you don't pay the full indexing
+cost again. After any indexing change, a fresh snapshot is written
+automatically.
 
 ## How it works
 
@@ -163,7 +186,8 @@ Two paths.
 
 1. `JiraParser` regex-extracts identifiers, quoted phrases, error strings,
    and keywords from the ticket. SQL keywords are dropped from
-   identifiers so a MemSQL Jira does not surface every `CREATE TABLE`.
+   identifiers so a database-project ticket does not surface every
+   `CREATE TABLE` in the codebase.
 2. `Retriever` runs seven paths against the DB and merges them by
    `chunk_key`:
    - exact identifier match
@@ -190,12 +214,21 @@ Two paths.
    budgets, skips chunks that overlap already-selected ranges from the
    same file, and renders Markdown.
 
-## MemSQL-specific defaults
+## Tuning for your repo
 
-The shipped `.contextcache.json` excludes `debug`, `vcpkg`, `third_party`,
-`java`, `go`, `debezium`, `memsqltest` (SQL patch files, not tests), and
-similar noise. Test detection recognizes `qptest/`, `lockfreetest/`,
-`ddl_test/`, `*_test.cpp`, `test_*.cpp`.
+Test detection recognizes any directory whose name ends in `test` /
+`tests`, plus `test_*.cpp`, `*_test.cpp`, `*_tests.cpp`, and the `.h`
+variants. Other layouts (e.g. `gtest_*` prefix, `spec/`) can be added
+by editing `RepositoryScanner::detectTestFile` in `src/scanner.cpp`.
+
+The identifier extractor drops SQL keywords (`CREATE`, `TABLE`, `NULL`,
+`SELECT`, `INT`, `ARRAY`, ...) so a database-project ticket doesn't
+surface every DDL statement in the codebase. This list lives in
+`src/jira_parser.cpp` — edit it if you're indexing a different domain.
+
+Weights for the ranker are centralized in `SignalWeights` at the top of
+`src/retriever.cpp`. Change one number, rebuild, and re-run
+`cc inspect` to see the effect.
 
 ## SingleStore version notes
 
@@ -209,9 +242,10 @@ immediately visible within a single transaction.
 ```
 contextcache/
   CMakeLists.txt
-  .contextcache.json         # config
-  src/                       # all sources; flat, no include/ split
-  third_party/nlohmann/      # vendored json.hpp
-  .contextcache/output/      # generated: compiled_prompt.md, metadata
-  .contextcache/snapshot/    # generated: JSONL dump of every table
+  .contextcache.example.json   # tracked template — copy to .contextcache.json
+  .contextcache.smoke.json     # smaller-scope template for build verification
+  src/                         # all sources; flat, no include/ split
+  third_party/nlohmann/        # vendored json.hpp
+  .contextcache/output/        # generated: compiled_prompt.md, metadata
+  .contextcache/snapshot/      # generated: JSONL dump of every table
 ```
