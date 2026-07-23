@@ -37,7 +37,7 @@ ctxcache prepare path/to/jira.txt
 **3. Get a compiled prompt.** Written to
 `.contextcache/output/compiled_prompt.md`:
 
-```markdown
+````markdown
 # ROLE
 You are a senior C++ engineer investigating a Jira ticket ...
 
@@ -65,7 +65,7 @@ Why selected:
 
 # REQUIRED ANALYSIS / RULES
 ...
-```
+````
 
 Alongside it, `retrieval_metadata.json` lists every candidate with its
 signals and score — useful when you want to tune weights.
