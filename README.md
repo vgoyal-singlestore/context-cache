@@ -1,251 +1,166 @@
 # ContextCache
 
-Repository-intelligence engine. Given a Jira ticket in a text file, it
-turns a C/C++ repo, its comments, and its Git history into a compact
-evidence-backed Markdown prompt for a downstream coding LLM.
-
-Backed by a local SingleStore instance for full-text search over code,
-comments, and commits.
+Turns a Jira ticket + a C/C++ repo into a compact, evidence-backed
+Markdown prompt for any coding LLM.
 
 ```
-Repository + code comments + Git history + Jira ticket
-                         |
-                         v
-                    ContextCache
-                         |
-                         v
-              compact, evidence-backed prompt
-                         |
-                         v
-                    any coding LLM
+jira.txt  +  your repo  →  ctxcache prepare  →  compiled_prompt.md  →  Claude / GPT / ...
 ```
 
-## Requirements
+## Usage in four steps
 
-- Linux (developed on Ubuntu 22.04; other distros should work)
-- g++ 11 or newer (C++20)
-- CMake 3.16+
-- `git` on `PATH` — used to read the target repo's commit history
-- A local SingleStore cluster reachable on `127.0.0.1:3306`
+**1. Write the Jira as a plain text file.** First line = title, rest =
+description. That's the whole format — no JSON.
 
-Install the C++ dependencies once. On Debian/Ubuntu:
+```text
+TO_JSON returns incorrect output for nested nullable arrays
+
+When calling `TO_JSON` on a table with a nullable ARRAY column that contains
+NULL positions, the serialization order is wrong. The output should preserve
+null positions but instead compacts them.
+
+Expected: "[1,null,3]"
+Actual:   "cannot serialize NullableArray"
+
+Related test in tests/json/to_json_tests.cpp.
+```
+
+Backticks around identifiers, quoted strings for phrases, and mentions
+of filenames/error messages all become explicit retrieval signals.
+
+**2. Feed it to the tool.**
 
 ```bash
+ctxcache prepare path/to/jira.txt
+```
+
+**3. Get a compiled prompt.** Written to
+`.contextcache/output/compiled_prompt.md`:
+
+```markdown
+# ROLE
+You are a senior C++ engineer investigating a Jira ticket ...
+
+# JIRA
+Title: TO_JSON returns incorrect output for nested nullable arrays
+...
+
+# EXTRACTED TASK SIGNALS
+Identifiers: TO_JSON, NullableArray, JsonSerializer, ...
+
+# RELEVANT CODE
+## ddl/json_utils.cpp:1-120
+Score: 31.61
+Why selected:
+- exact identifier: json_utils
+- filename match: json_utils.cpp
+```cpp
+<real source excerpt>
+```
+... (more chunks)
+
+# RELATED TESTS
+## lockfreetest/test_json.cpp:841-960  (TEST)
+...
+
+# REQUIRED ANALYSIS / RULES
+...
+```
+
+Alongside it, `retrieval_metadata.json` lists every candidate with its
+signals and score — useful when you want to tune weights.
+
+**4. Paste that prompt into your coding LLM.** Claude, GPT, Gemini,
+whatever. The LLM starts with the right subsystem in view instead of
+re-discovering the codebase.
+
+## Setup (one time)
+
+```bash
+# 1. C++ deps (Debian/Ubuntu — package names vary by distro)
 sudo apt install -y cmake libmariadb-dev libmysqlcppconn-dev
-```
 
-On Fedora/RHEL the equivalent is roughly `cmake mariadb-connector-c-devel
-mysql-connector-cpp-devel`; on Arch, `cmake mariadb-libs mysql-connector-c++`.
-Package names vary by distro — the two things you need are (a) the
-MariaDB/MySQL C client dev headers, and (b) MySQL Connector/C++ (linked
-as `-lmysqlcppconn`).
+# 2. Build
+mkdir build && cd build && cmake .. && make -j
 
-The `nlohmann/json` single-header dependency is vendored under
-`third_party/` — no extra install for that.
+# 3. Bring up a local SingleStore cluster on 127.0.0.1:3306
+#    (use whatever mechanism you already use)
+#    Then, in any MySQL-protocol client:
+#      CREATE DATABASE IF NOT EXISTS contextcache;
 
-### SingleStore setup
-
-Bring up a local SingleStore cluster listening on port 3306 using
-whatever mechanism you normally use (dev image, standalone install,
-etc.). Any 8.x/9.x/10.x/11.x cluster with columnstore + FULLTEXT
-support should work; tested on 11.0.
-
-Connect with any MySQL-protocol client and create the database once:
-
-```sql
-CREATE DATABASE IF NOT EXISTS contextcache;
-```
-
-The five tables (`files`, `code_chunks`, `code_comments`, `commits`,
-`commit_files`) are created automatically on first `ctxcache index`.
-
-## Build
-
-```bash
-git clone <this-repo> contextcache && cd contextcache
-mkdir build && cd build
-cmake ..
-make -j
-```
-
-Produces a single binary `build/ctxcache`.
-
-## Configure
-
-Copy the shipped example and edit it — the real `.contextcache.json` is
-gitignored so your local paths never leak upstream:
-
-```bash
+# 4. Config
 cp .contextcache.example.json .contextcache.json
-$EDITOR .contextcache.json
-```
+$EDITOR .contextcache.json   # set repository.root to your repo
 
-Key fields:
-
-```json
-{
-  "repository": {
-    "root": "/absolute/path/to/target/repo",
-    "exclude": [".git", "build", "third_party", ...],
-    "extensions": [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"],
-    "max_file_bytes": 2000000
-  },
-  "indexing": {
-    "lines_per_chunk": 120,
-    "overlap_lines": 15,
-    "index_git": true,
-    "git_max_commits": 5000
-  },
-  "database": {
-    "host": "127.0.0.1",
-    "port": 3306,
-    "database": "contextcache",
-    "user": "root",
-    "password": ""
-  }
-}
-```
-
-Point `repository.root` at the C/C++ codebase you want indexed.
-
-The shipped `exclude` list covers commonly noisy directories: `.git`,
-build outputs (`build`, `out`, `dist`, `target`, `cmake-build-*`),
-vendored deps (`third_party`, `vendor`, `vcpkg`, `vcpkg_installed`,
-`node_modules`), and tool caches (`.cache`, `.mypy_cache`,
-`.pytest_cache`, `docs`). Add anything else specific to your repo —
-generated code trees, non-C++ subprojects, etc. Run `ctxcache scan` to see
-what's currently making it in.
-
-## Use
-
-Build the index (first run: minutes on a large repo; incremental: subseconds):
-
-```bash
+# 5. Index the repo (first run: minutes; incremental: subseconds)
 ./build/ctxcache index
 ```
 
-Feed a Jira/ticket as a plain text file:
+Requires g++ 11+, CMake 3.16+, Git, and a SingleStore 8.x-11.x cluster
+with columnstore+FULLTEXT support. `nlohmann/json` is vendored under
+`third_party/`.
 
-```bash
-./build/ctxcache prepare path/to/jira.txt
-```
+## Other commands
 
-Outputs land in `.contextcache/output/`:
-
-- `compiled_prompt.md` — paste this into your coding LLM
-- `retrieval_metadata.json` — every candidate, its signals, and its score
-
-Inspect retrieval without writing outputs:
-
-```bash
-./build/ctxcache inspect path/to/jira.txt
-```
-
-### All commands
-
-| Command | What it does |
+| Command | Purpose |
 | --- | --- |
-| `ctxcache index` | Scan repo, chunk, extract comments, read commits, write to DB. Skips unchanged files by content hash. |
-| `ctxcache index --rebuild` | Force re-index every file. |
-| `ctxcache prepare <jira.txt>` | Run retrieval + rank + compile prompt. |
-| `ctxcache inspect <jira.txt>` | Print top candidates with score breakdowns. No files written. |
-| `ctxcache scan` | Walk the repo, report file counts. Useful for tuning excludes. |
-| `ctxcache save` | Dump every table to JSONL under `.contextcache/snapshot/`. |
-| `ctxcache restore` | Replay a snapshot back into an empty DB. |
-| `ctxcache chunk-preview <file>` | Show chunk boundaries for one source file. |
-| `ctxcache jira-preview <file>` | Show identifiers/phrases/errors/keywords extracted from a Jira. |
-| `ctxcache config` | Print resolved config. |
-| `ctxcache version` | Show linked library versions. |
+| `ctxcache index [--rebuild]` | Scan repo, chunk, extract comments, read commits, write to DB |
+| `ctxcache prepare <jira.txt>` | Retrieval + rank + compile prompt |
+| `ctxcache inspect <jira.txt>` | Same, but print top candidates without writing outputs |
+| `ctxcache scan` | Walk the repo, report file counts (tune excludes) |
+| `ctxcache save` / `restore` | Dump / replay `.contextcache/snapshot/` (survives DB wipes) |
+| `ctxcache chunk-preview <f>` | Show chunk boundaries for one source file |
+| `ctxcache jira-preview <f>` | Show signals extracted from a Jira |
+| `ctxcache config` | Print resolved config |
+| `ctxcache version` | Show linked library versions |
 
-`ctxcache prepare`, `ctxcache inspect`, and `ctxcache index` all auto-restore from
-`.contextcache/snapshot/` when the DB is empty but a snapshot exists —
-useful when your SingleStore cluster gets rebuilt (some dev workflows
-wipe the data dir on each restart) so you don't pay the full indexing
-cost again. After any indexing change, a fresh snapshot is written
-automatically.
+`prepare`, `inspect`, and `index` auto-restore from the snapshot when
+the DB is empty — useful if your dev cluster gets rebuilt.
+
+## Tuning
+
+Three places to edit for repo-specific behavior:
+
+- `src/scanner.cpp` — test-file detection heuristics
+- `src/jira_parser.cpp` — SQL keyword stoplist (extend for your domain)
+- `src/retriever.cpp` — `SignalWeights` struct at the top; change a
+  weight, rebuild, rerun `ctxcache inspect` to see the effect
 
 ## How it works
 
 Two paths.
 
-**Indexing path** (`ctxcache index`):
+**Indexing** (`ctxcache index`) — walk repo → hash → skip unchanged →
+chunk (120 lines, 15 overlap) → extract comments → run `git log` for
+recent commit history → write everything to SingleStore. Content is
+stored twice: raw for display, and CamelCase-/snake_case-split into a
+`tokens` column that feeds the FULLTEXT index (the FT tokenizer treats
+`writeNullableArray` as one token otherwise).
 
-1. `RepositoryScanner` walks the tree honoring the exclude list, hashes
-   each file with FNV-1a-64.
-2. `Chunker` splits files into 120-line windows with 15-line overlap.
-3. `CommentExtractor` pulls line/block/doc comments and attaches each to
-   its enclosing chunk.
-4. `GitIndexer` shells out to `git log` and captures hash, subject, body,
-   timestamp, changed files, and any `ABC-1234`-style Jira keys.
-5. `SingleStoreClient` writes everything in per-file transactions with
-   `INSERT IGNORE` (columnstore delete + insert has visibility quirks).
-   `content` is stored raw for display; `tokens` is a CamelCase- and
-   `snake_case`-split copy fed to the FULLTEXT index.
+**Preparation** (`ctxcache prepare`) — parse Jira → 7 retrieval paths
+against the DB (exact identifier / identifier-tokens / phrase / error /
+keywords / filename / git history / attached comments) → merge by
+chunk_key → apply the weighted score formula:
 
-**Preparation path** (`ctxcache prepare`):
+```
+score = 10*exact_id + 9*exact_error + 8*comment_phrase + 7*phrase
+      + 6*historical_commit + 5*normalized_ft + 4*filename + 3.5*related_test
+      + 3*attached_comment + 2.5*include_or_header + 2.5*git_cochange
+      - noise_penalties
+```
 
-1. `JiraParser` regex-extracts identifiers, quoted phrases, error strings,
-   and keywords from the ticket. SQL keywords are dropped from
-   identifiers so a database-project ticket does not surface every
-   `CREATE TABLE` in the codebase.
-2. `Retriever` runs seven paths against the DB and merges them by
-   `chunk_key`:
-   - exact identifier match
-   - identifier tokens (CamelCase-split)
-   - phrase match
-   - error string match
-   - keyword broad match
-   - filename match
-   - git-history file boost (commit tokens match Jira -> boost chunks in
-     that commit's changed files)
-   - attached-comment boost
-3. Each path contributes to *named signals* on the candidate. The ranker
-   applies the doc §10.4 weighted formula:
+→ compiler picks impl+test chunks under separate token budgets, drops
+overlaps, renders Markdown.
 
-   ```
-   score = 10*exact_identifier + 9*exact_error + 8*exact_comment_phrase
-         + 7*phrase + 6*historical_commit + 5*normalized_full_text
-         + 4*filename + 3.5*related_test + 3*attached_comment
-         + 2.5*include_or_header + 2.5*git_cochange
-         - noise_penalties
-   ```
-
-4. `PromptCompiler` picks impl and test chunks under separate token
-   budgets, skips chunks that overlap already-selected ranges from the
-   same file, and renders Markdown.
-
-## Tuning for your repo
-
-Test detection recognizes any directory whose name ends in `test` /
-`tests`, plus `test_*.cpp`, `*_test.cpp`, `*_tests.cpp`, and the `.h`
-variants. Other layouts (e.g. `gtest_*` prefix, `spec/`) can be added
-by editing `RepositoryScanner::detectTestFile` in `src/scanner.cpp`.
-
-The identifier extractor drops SQL keywords (`CREATE`, `TABLE`, `NULL`,
-`SELECT`, `INT`, `ARRAY`, ...) so a database-project ticket doesn't
-surface every DDL statement in the codebase. This list lives in
-`src/jira_parser.cpp` — edit it if you're indexing a different domain.
-
-Weights for the ranker are centralized in `SignalWeights` at the top of
-`src/retriever.cpp`. Change one number, rebuild, and re-run
-`ctxcache inspect` to see the effect.
-
-## SingleStore version notes
-
-Tested against SingleStore 11.0. Requires columnstore tables (rowstore
-does not support `FULLTEXT KEY`). `INSERT IGNORE` is required around
-delete-then-insert on columnstore because segment cleanup is not
-immediately visible within a single transaction.
-
-## Files layout
+## Files
 
 ```
 contextcache/
   CMakeLists.txt
-  .contextcache.example.json   # tracked template — copy to .contextcache.json
-  .contextcache.smoke.json     # smaller-scope template for build verification
-  src/                         # all sources; flat, no include/ split
-  third_party/nlohmann/        # vendored json.hpp
-  .contextcache/output/        # generated: compiled_prompt.md, metadata
-  .contextcache/snapshot/      # generated: JSONL dump of every table
+  .contextcache.example.json  # tracked template — copy to .contextcache.json
+  .contextcache.smoke.json    # small-scope template for build verification
+  src/
+  third_party/nlohmann/
+  .contextcache/output/       # generated: compiled_prompt.md, retrieval_metadata.json
+  .contextcache/snapshot/     # generated: JSONL dump of every table
 ```
