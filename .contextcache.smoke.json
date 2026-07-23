@@ -1,0 +1,20 @@
+{
+  "repository": {
+    "root": "/home/deadpool/memsql/network",
+    "exclude": [".git"],
+    "extensions": [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"],
+    "max_file_bytes": 2000000
+  },
+  "indexing": {
+    "lines_per_chunk": 120,
+    "overlap_lines": 15,
+    "max_chunk_chars": 20000
+  },
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "database": "contextcache",
+    "user": "root",
+    "password": ""
+  }
+}
