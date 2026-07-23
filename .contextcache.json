@@ -1,0 +1,63 @@
+{
+  "repository": {
+    "root": "/home/deadpool/memsql",
+    "exclude": [
+      ".git",
+      "objdir-x86_64",
+      "memsqlbin",
+      "planmetabin",
+      "third_party",
+      "vcpkg",
+      "vcpkg_installed",
+      ".gocache",
+      ".mypy_cache",
+      "clang_modules",
+      "java",
+      "go",
+      "pg",
+      "debezium",
+      "jlucene",
+      "docs",
+      "redist_licenses",
+      "license-key",
+      "build",
+      "out",
+      "cmake-build-debug",
+      "cmake-build-release",
+      "debug",
+      "release",
+      "profile",
+      "memsqltest"
+    ],
+    "extensions": [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"],
+    "max_file_bytes": 2000000
+  },
+  "indexing": {
+    "lines_per_chunk": 120,
+    "overlap_lines": 15,
+    "max_chunk_chars": 20000
+  },
+  "retrieval": {
+    "max_exact_identifiers": 6,
+    "max_code_candidates": 60,
+    "max_comment_candidates": 20,
+    "max_history_candidates": 10
+  },
+  "compiler": {
+    "max_prompt_tokens": 20000,
+    "max_code_chunks": 18,
+    "max_test_chunks": 5,
+    "max_history_items": 3,
+    "max_chunks_per_file": 4
+  },
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "database": "contextcache",
+    "user": "root",
+    "password": ""
+  },
+  "output": {
+    "dir": ".contextcache/output"
+  }
+}

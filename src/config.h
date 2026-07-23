@@ -1,0 +1,65 @@
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace cc {
+
+struct RepositoryConfig {
+    std::filesystem::path root;
+    std::vector<std::string> exclude;
+    std::vector<std::string> extensions;
+    std::size_t max_file_bytes = 2'000'000;
+};
+
+struct IndexingConfig {
+    int lines_per_chunk = 120;
+    int overlap_lines = 15;
+    std::size_t max_chunk_chars = 20'000;
+    bool index_git = true;
+    int git_max_commits = 5000;
+};
+
+struct RetrievalConfig {
+    int max_exact_identifiers = 6;
+    int max_code_candidates = 60;
+    int max_comment_candidates = 20;
+    int max_history_candidates = 10;
+};
+
+struct CompilerConfig {
+    std::size_t max_prompt_tokens = 20'000;
+    int max_code_chunks = 18;
+    int max_test_chunks = 5;
+    int max_history_items = 3;
+    int max_chunks_per_file = 4;
+};
+
+struct DatabaseConfig {
+    std::string host = "127.0.0.1";
+    int port = 3306;
+    std::string database = "contextcache";
+    std::string user = "root";
+    std::string password;
+};
+
+struct OutputConfig {
+    std::filesystem::path dir = ".contextcache/output";
+};
+
+struct Config {
+    RepositoryConfig repository;
+    IndexingConfig indexing;
+    RetrievalConfig retrieval;
+    CompilerConfig compiler;
+    DatabaseConfig database;
+    OutputConfig output;
+};
+
+Config loadConfig(const std::filesystem::path& configPath);
+
+std::filesystem::path findConfigFile();
+
+}
