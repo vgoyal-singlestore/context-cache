@@ -11,7 +11,7 @@ endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
-add_executable(cc
+add_executable(ctxcache
     src/main.cpp
     src/config.cpp
     src/scanner.cpp
@@ -25,12 +25,12 @@ add_executable(cc
     src/prompt_compiler.cpp
 )
 
-target_include_directories(cc PRIVATE
+target_include_directories(ctxcache PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/third_party
 )
 
-target_link_libraries(cc PRIVATE
+target_link_libraries(ctxcache PRIVATE
     mysqlcppconn
     pthread
 )

@@ -22,24 +22,24 @@ int main(int argc, char** argv) {
     std::string cmd = argc > 1 ? argv[1] : "help";
 
     if (cmd == "help" || cmd == "--help" || cmd == "-h") {
-        std::cout << "contextcache (cc) - repository intelligence for MemSQL\n"
+        std::cout << "ctxcache - repository intelligence for coding LLMs\n"
                      "usage:\n"
-                     "  cc index               (re)build repository cache\n"
-                     "  cc prepare <jira.txt>  compile prompt for a Jira\n"
-                     "  cc inspect <jira.txt>  show retrieval signals without writing output\n"
-                     "  cc scan                walk repo and report file counts\n"
-                     "  cc save                dump DB tables to .contextcache/snapshot\n"
-                     "  cc restore             replay snapshot back into memsql\n"
-                     "  cc chunk-preview <f>   print chunk boundaries for one file\n"
-                     "  cc jira-preview <f>    print signals extracted from a Jira\n"
-                     "  cc config              show resolved config\n"
-                     "  cc version             show linked lib versions\n";
+                     "  ctxcache index               (re)build repository cache\n"
+                     "  ctxcache prepare <jira.txt>  compile prompt for a Jira\n"
+                     "  ctxcache inspect <jira.txt>  show retrieval signals without writing output\n"
+                     "  ctxcache scan                walk repo and report file counts\n"
+                     "  ctxcache save                dump DB tables to .contextcache/snapshot\n"
+                     "  ctxcache restore             replay snapshot back into the DB\n"
+                     "  ctxcache chunk-preview <f>   print chunk boundaries for one file\n"
+                     "  ctxcache jira-preview <f>    print signals extracted from a Jira\n"
+                     "  ctxcache config              show resolved config\n"
+                     "  ctxcache version             show linked lib versions\n";
         return 0;
     }
 
     if (cmd == "prepare") {
         if (argc < 3) {
-            std::cerr << "usage: cc prepare <jira.txt> [--config PATH]\n";
+            std::cerr << "usage: ctxcache prepare <jira.txt> [--config PATH]\n";
             return 1;
         }
         try {
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "inspect") {
         if (argc < 3) {
-            std::cerr << "usage: cc inspect <jira.txt> [--config PATH]\n";
+            std::cerr << "usage: ctxcache inspect <jira.txt> [--config PATH]\n";
             return 1;
         }
         try {
@@ -308,7 +308,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "chunk-preview") {
         if (argc < 3) {
-            std::cerr << "usage: cc chunk-preview <path-to-source-file>\n";
+            std::cerr << "usage: ctxcache chunk-preview <path-to-source-file>\n";
             return 1;
         }
         try {
@@ -337,7 +337,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "jira-preview") {
         if (argc < 3) {
-            std::cerr << "usage: cc jira-preview <path-to-jira.txt>\n";
+            std::cerr << "usage: ctxcache jira-preview <path-to-jira.txt>\n";
             return 1;
         }
         try {

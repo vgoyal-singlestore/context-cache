@@ -57,7 +57,7 @@ CREATE DATABASE IF NOT EXISTS contextcache;
 ```
 
 The five tables (`files`, `code_chunks`, `code_comments`, `commits`,
-`commit_files`) are created automatically on first `cc index`.
+`commit_files`) are created automatically on first `ctxcache index`.
 
 ## Build
 
@@ -68,7 +68,7 @@ cmake ..
 make -j
 ```
 
-Produces a single binary `build/cc`.
+Produces a single binary `build/ctxcache`.
 
 ## Configure
 
@@ -113,7 +113,7 @@ build outputs (`build`, `out`, `dist`, `target`, `cmake-build-*`),
 vendored deps (`third_party`, `vendor`, `vcpkg`, `vcpkg_installed`,
 `node_modules`), and tool caches (`.cache`, `.mypy_cache`,
 `.pytest_cache`, `docs`). Add anything else specific to your repo —
-generated code trees, non-C++ subprojects, etc. Run `cc scan` to see
+generated code trees, non-C++ subprojects, etc. Run `ctxcache scan` to see
 what's currently making it in.
 
 ## Use
@@ -121,13 +121,13 @@ what's currently making it in.
 Build the index (first run: minutes on a large repo; incremental: subseconds):
 
 ```bash
-./build/cc index
+./build/ctxcache index
 ```
 
 Feed a Jira/ticket as a plain text file:
 
 ```bash
-./build/cc prepare path/to/jira.txt
+./build/ctxcache prepare path/to/jira.txt
 ```
 
 Outputs land in `.contextcache/output/`:
@@ -138,26 +138,26 @@ Outputs land in `.contextcache/output/`:
 Inspect retrieval without writing outputs:
 
 ```bash
-./build/cc inspect path/to/jira.txt
+./build/ctxcache inspect path/to/jira.txt
 ```
 
 ### All commands
 
 | Command | What it does |
 | --- | --- |
-| `cc index` | Scan repo, chunk, extract comments, read commits, write to DB. Skips unchanged files by content hash. |
-| `cc index --rebuild` | Force re-index every file. |
-| `cc prepare <jira.txt>` | Run retrieval + rank + compile prompt. |
-| `cc inspect <jira.txt>` | Print top candidates with score breakdowns. No files written. |
-| `cc scan` | Walk the repo, report file counts. Useful for tuning excludes. |
-| `cc save` | Dump every table to JSONL under `.contextcache/snapshot/`. |
-| `cc restore` | Replay a snapshot back into an empty DB. |
-| `cc chunk-preview <file>` | Show chunk boundaries for one source file. |
-| `cc jira-preview <file>` | Show identifiers/phrases/errors/keywords extracted from a Jira. |
-| `cc config` | Print resolved config. |
-| `cc version` | Show linked library versions. |
+| `ctxcache index` | Scan repo, chunk, extract comments, read commits, write to DB. Skips unchanged files by content hash. |
+| `ctxcache index --rebuild` | Force re-index every file. |
+| `ctxcache prepare <jira.txt>` | Run retrieval + rank + compile prompt. |
+| `ctxcache inspect <jira.txt>` | Print top candidates with score breakdowns. No files written. |
+| `ctxcache scan` | Walk the repo, report file counts. Useful for tuning excludes. |
+| `ctxcache save` | Dump every table to JSONL under `.contextcache/snapshot/`. |
+| `ctxcache restore` | Replay a snapshot back into an empty DB. |
+| `ctxcache chunk-preview <file>` | Show chunk boundaries for one source file. |
+| `ctxcache jira-preview <file>` | Show identifiers/phrases/errors/keywords extracted from a Jira. |
+| `ctxcache config` | Print resolved config. |
+| `ctxcache version` | Show linked library versions. |
 
-`cc prepare`, `cc inspect`, and `cc index` all auto-restore from
+`ctxcache prepare`, `ctxcache inspect`, and `ctxcache index` all auto-restore from
 `.contextcache/snapshot/` when the DB is empty but a snapshot exists —
 useful when your SingleStore cluster gets rebuilt (some dev workflows
 wipe the data dir on each restart) so you don't pay the full indexing
@@ -168,7 +168,7 @@ automatically.
 
 Two paths.
 
-**Indexing path** (`cc index`):
+**Indexing path** (`ctxcache index`):
 
 1. `RepositoryScanner` walks the tree honoring the exclude list, hashes
    each file with FNV-1a-64.
@@ -182,7 +182,7 @@ Two paths.
    `content` is stored raw for display; `tokens` is a CamelCase- and
    `snake_case`-split copy fed to the FULLTEXT index.
 
-**Preparation path** (`cc prepare`):
+**Preparation path** (`ctxcache prepare`):
 
 1. `JiraParser` regex-extracts identifiers, quoted phrases, error strings,
    and keywords from the ticket. SQL keywords are dropped from
@@ -228,7 +228,7 @@ surface every DDL statement in the codebase. This list lives in
 
 Weights for the ranker are centralized in `SignalWeights` at the top of
 `src/retriever.cpp`. Change one number, rebuild, and re-run
-`cc inspect` to see the effect.
+`ctxcache inspect` to see the effect.
 
 ## SingleStore version notes
 
