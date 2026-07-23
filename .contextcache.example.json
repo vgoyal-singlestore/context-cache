@@ -1,6 +1,6 @@
 {
   "repository": {
-    "root": "/home/deadpool/memsql",
+    "root": "/absolute/path/to/your/repo",
     "exclude": [
       ".git",
       "objdir-x86_64",

@@ -47,7 +47,15 @@ Produces a single binary `build/cc`.
 
 ## Configure
 
-Copy or edit `.contextcache.json` in the repo root. Key fields:
+Copy the shipped example and edit it — the real `.contextcache.json` is
+gitignored so your local paths never leak upstream:
+
+```bash
+cp .contextcache.example.json .contextcache.json
+$EDITOR .contextcache.json
+```
+
+Key fields:
 
 ```json
 {
