@@ -11,6 +11,8 @@ endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+set(ORT_DIR ${CMAKE_SOURCE_DIR}/third_party/onnxruntime)
+
 add_executable(ctxcache
     src/main.cpp
     src/config.cpp
@@ -21,6 +23,7 @@ add_executable(ctxcache
     src/index_service.cpp
     src/comment_extractor.cpp
     src/git_indexer.cpp
+    src/embedder.cpp
     src/retriever.cpp
     src/prompt_compiler.cpp
 )
@@ -28,9 +31,20 @@ add_executable(ctxcache
 target_include_directories(ctxcache PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/third_party
+    ${ORT_DIR}/include
 )
+
+target_link_directories(ctxcache PRIVATE ${ORT_DIR}/lib)
 
 target_link_libraries(ctxcache PRIVATE
     mysqlcppconn
+    onnxruntime
     pthread
+)
+
+# libonnxruntime.so lives in third_party/onnxruntime/lib — burn that into
+# the binary's rpath so users don't have to set LD_LIBRARY_PATH.
+set_target_properties(ctxcache PROPERTIES
+    BUILD_RPATH "${ORT_DIR}/lib"
+    INSTALL_RPATH "${ORT_DIR}/lib"
 )

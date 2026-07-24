@@ -119,6 +119,30 @@ public:
     std::vector<CommentSearchHit> searchComments(const std::string& query, int limit);
     std::vector<CommitSearchHit> searchCommits(const std::string& query, int limit);
 
+    // Vector search over code_chunks.embedding. `queryEmbedding` is a
+    // 384-dim L2-normalized vector serialized as a JSON array string.
+    // Returns candidates ranked by dot product with the query.
+    std::vector<ChunkSearchHit> searchChunksByVector(
+        const std::string& queryEmbedding, int limit);
+
+    // Bulk update embeddings for chunks/comments that already exist.
+    void updateChunkEmbedding(const std::string& file_path,
+                              const std::string& chunk_key,
+                              const std::string& embeddingJson);
+    void updateCommentEmbedding(const std::string& file_path,
+                                const std::string& comment_id,
+                                const std::string& embeddingJson);
+
+    // Rows still missing an embedding — for incremental catchup.
+    struct UnembeddedRow {
+        std::string file_path;
+        std::string key;       // chunk_key or comment_id
+        std::string content;
+    };
+    std::vector<UnembeddedRow> unembeddedChunks(int limit);
+    std::vector<UnembeddedRow> unembeddedComments(int limit,
+                                                  bool onlyHighValue);
+
     // Replace the entire commit history in one transaction. On columnstore
     // this is fine because the history table is small (thousands of rows).
     void replaceGitHistory(const std::vector<GitCommit>& commits);

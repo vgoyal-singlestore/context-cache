@@ -54,6 +54,9 @@ Config loadConfig(const std::filesystem::path& configPath) {
         assignIfPresent(r, "max_chunk_chars", c.indexing.max_chunk_chars);
         assignIfPresent(r, "index_git", c.indexing.index_git);
         assignIfPresent(r, "git_max_commits", c.indexing.git_max_commits);
+        assignIfPresent(r, "embed_enabled", c.indexing.embed_enabled);
+        assignIfPresent(r, "embed_model_dir", c.indexing.embed_model_dir);
+        assignIfPresent(r, "embed_batch_size", c.indexing.embed_batch_size);
     }
     if (j.contains("retrieval")) {
         const auto& r = j["retrieval"];

@@ -20,6 +20,14 @@ struct IndexingConfig {
     std::size_t max_chunk_chars = 20'000;
     bool index_git = true;
     int git_max_commits = 5000;
+
+    // Local vector search. If enabled, we embed chunks + high-value
+    // comments at index time using an ONNX Runtime model. `embed_model_dir`
+    // must contain model.onnx and vocab.txt (bge-small-en-v1.5 by default).
+    bool embed_enabled = false;
+    std::string embed_model_dir = "models/bge-small-en-v1.5";
+    int embed_batch_size = 32;
+    int embed_batch_flush_ms = 0;  // reserved
 };
 
 struct RetrievalConfig {

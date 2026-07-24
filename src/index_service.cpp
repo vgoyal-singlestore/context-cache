@@ -8,6 +8,7 @@
 
 #include "chunker.h"
 #include "comment_extractor.h"
+#include "embedder.h"
 #include "git_indexer.h"
 #include "scanner.h"
 
@@ -112,6 +113,57 @@ IndexSummary IndexService::run(bool rebuild) {
             sum.commits_indexed = gi.index(cfg_.indexing.git_max_commits);
         } catch (const std::exception& e) {
             std::cerr << "  git indexing failed: " << e.what() << "\n";
+        }
+    }
+
+    // Embedding pass: pick up any chunks/comments still missing a vector.
+    // Runs after code + comment writes so it catches everything from this
+    // pass (and from any earlier pass that didn't have embeddings on).
+    // Failures don't block the rest of the index.
+    if (cfg_.indexing.embed_enabled) {
+        try {
+            std::filesystem::path dir = cfg_.indexing.embed_model_dir;
+            Embedder emb(dir / "model.onnx", dir / "vocab.txt");
+            const int kFetch = 512;
+
+            // Chunks first (highest-value evidence).
+            while (true) {
+                auto rows = db_.unembeddedChunks(kFetch);
+                if (rows.empty()) break;
+                std::vector<std::string> texts;
+                texts.reserve(rows.size());
+                for (const auto& r : rows) texts.push_back(r.content);
+                auto vecs = emb.embedBatch(texts);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    db_.updateChunkEmbedding(rows[i].file_path, rows[i].key,
+                                             vectorToJsonArray(vecs[i]));
+                    sum.chunks_embedded++;
+                }
+                std::cout << "  embedded " << sum.chunks_embedded
+                          << " chunks so far\n" << std::flush;
+                if (static_cast<int>(rows.size()) < kFetch) break;
+            }
+
+            // High-value comments.
+            while (true) {
+                auto rows = db_.unembeddedComments(kFetch, /*onlyHighValue=*/true);
+                if (rows.empty()) break;
+                std::vector<std::string> texts;
+                texts.reserve(rows.size());
+                for (const auto& r : rows) texts.push_back(r.content);
+                auto vecs = emb.embedBatch(texts);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    db_.updateCommentEmbedding(rows[i].file_path, rows[i].key,
+                                               vectorToJsonArray(vecs[i]));
+                    sum.comments_embedded++;
+                }
+                std::cout << "  embedded " << sum.comments_embedded
+                          << " comments so far\n" << std::flush;
+                if (static_cast<int>(rows.size()) < kFetch) break;
+            }
+            db_.flushIndex();
+        } catch (const std::exception& e) {
+            std::cerr << "  embedding failed: " << e.what() << "\n";
         }
     }
 

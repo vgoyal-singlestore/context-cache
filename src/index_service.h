@@ -16,6 +16,8 @@ struct IndexSummary {
     std::size_t chunks_written = 0;
     std::size_t comments_written = 0;
     std::size_t commits_indexed = 0;
+    std::size_t chunks_embedded = 0;
+    std::size_t comments_embedded = 0;
     std::size_t errors = 0;
     long long elapsed_ms = 0;
 };

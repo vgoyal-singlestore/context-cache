@@ -25,7 +25,12 @@
   "indexing": {
     "lines_per_chunk": 120,
     "overlap_lines": 15,
-    "max_chunk_chars": 20000
+    "max_chunk_chars": 20000,
+    "index_git": true,
+    "git_max_commits": 5000,
+    "embed_enabled": false,
+    "embed_model_dir": "models/bge-small-en-v1.5",
+    "embed_batch_size": 32
   },
   "retrieval": {
     "max_exact_identifiers": 6,

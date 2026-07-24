@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "embedder.h"
+
 namespace cc {
 
 namespace {
@@ -17,6 +19,7 @@ struct SignalWeights {
     double exact_error_match            =  9.0;
     double exact_comment_phrase         =  8.0;
     double exact_phrase_match           =  7.0;
+    double vector_similarity            =  7.0;
     double historical_commit_match      =  6.0;
     double normalized_full_text_score   =  5.0;
     double filename_match               =  4.0;
@@ -92,6 +95,12 @@ bool looksGenerated(const std::string& path) {
 
 Retriever::Retriever(const RetrievalConfig& config, SingleStoreClient& db)
     : cfg_(config), db_(db) {}
+
+Retriever::~Retriever() = default;
+
+void Retriever::setEmbedder(std::shared_ptr<Embedder> embedder) {
+    embedder_ = std::move(embedder);
+}
 
 std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
     SignalWeights w;
@@ -297,6 +306,35 @@ std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
         }
     }
 
+    // Path 8: vector similarity. Embed the Jira (title + a short slice of
+    // the description) and pull top-N chunks by cosine similarity. This is
+    // the "SP ~ stored procedure" recall fix — matches semantic meaning
+    // even when no lexical term overlaps.
+    if (embedder_) {
+        try {
+            std::string queryText = jira.title;
+            if (!jira.description.empty()) {
+                queryText += "\n\n";
+                queryText += jira.description.substr(0, 1500);
+            }
+            auto vec = embedder_->embed(queryText);
+            std::string vjson = vectorToJsonArray(vec);
+            auto hits = db_.searchChunksByVector(vjson, cfg_.max_code_candidates);
+            // Cosine similarity is 0..1 for L2-normalized vectors; use it
+            // directly as the signal magnitude.
+            for (const auto& h : hits) {
+                auto& c = touch(h);
+                c.signals["vector_similarity"] += h.score;
+                char buf[80];
+                std::snprintf(buf, sizeof(buf),
+                              "semantic match (cosine=%.3f)", h.score);
+                c.reasons.push_back(buf);
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "  vector search failed: %s\n", e.what());
+        }
+    }
+
     // Apply the weighted ranking formula. This is the single place where
     // signal weights are combined; §10.4's numbers live in SignalWeights.
     for (auto& kv : merged) {
@@ -310,6 +348,7 @@ std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
         score += w.exact_error_match            * get("exact_error_match");
         score += w.exact_comment_phrase         * get("exact_comment_phrase");
         score += w.exact_phrase_match           * get("exact_phrase_match");
+        score += w.vector_similarity            * get("vector_similarity");
         score += w.historical_commit_match      * get("historical_commit_match");
         score += w.normalized_full_text_score   * get("normalized_full_text_score");
         score += w.filename_match               * get("filename_match");
@@ -333,7 +372,8 @@ std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
             get("exact_identifier_match") > 0 ||
             get("exact_phrase_match")     > 0 ||
             get("exact_error_match")      > 0 ||
-            get("normalized_full_text_score") > 0;
+            get("normalized_full_text_score") > 0 ||
+            get("vector_similarity")      > 0;
         if (!contentMatched && get("historical_commit_match") > 0) {
             score -= w.noise_relationship_only;
             c.reasons.push_back("noise: only matched via git history");

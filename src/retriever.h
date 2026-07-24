@@ -4,9 +4,13 @@
 #include <unordered_map>
 #include <vector>
 
+#include <memory>
+
 #include "config.h"
 #include "jira_parser.h"
 #include "singlestore_client.h"
+
+namespace cc { class Embedder; }
 
 namespace cc {
 
@@ -33,12 +37,17 @@ struct RetrievalCandidate {
 class Retriever {
 public:
     Retriever(const RetrievalConfig& config, SingleStoreClient& db);
+    ~Retriever();
+
+    // Optional: attach an embedder to enable the vector-similarity path.
+    void setEmbedder(std::shared_ptr<Embedder> embedder);
 
     std::vector<RetrievalCandidate> retrieve(const JiraTask& jira);
 
 private:
     const RetrievalConfig& cfg_;
     SingleStoreClient& db_;
+    std::shared_ptr<Embedder> embedder_;
 };
 
 }

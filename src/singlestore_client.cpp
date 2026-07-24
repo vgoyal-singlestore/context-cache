@@ -172,6 +172,24 @@ void SingleStoreClient::ensureSchema() {
     exec(kCreateComments);
     exec(kCreateCommits);
     exec(kCreateCommitFiles);
+
+    // Optional VECTOR columns for semantic search. Added idempotently so
+    // older DBs upgrade in place. SingleStore rejects ADD COLUMN when the
+    // column already exists — swallow that specific error.
+    auto tryAddVector = [&](const std::string& sql) {
+        try { exec(sql); }
+        catch (const std::exception& e) {
+            std::string msg = e.what();
+            if (msg.find("Duplicate column") == std::string::npos &&
+                msg.find("already exists") == std::string::npos) {
+                throw;
+            }
+        }
+    };
+    tryAddVector(
+        "ALTER TABLE code_chunks ADD COLUMN embedding VECTOR(384) NULL");
+    tryAddVector(
+        "ALTER TABLE code_comments ADD COLUMN embedding VECTOR(384) NULL");
 }
 
 std::unordered_map<std::string, std::string>
@@ -643,6 +661,97 @@ std::vector<CommitSearchHit> SingleStoreClient::searchCommits(
         }
     }
 
+    return out;
+}
+
+std::vector<ChunkSearchHit> SingleStoreClient::searchChunksByVector(
+    const std::string& queryEmbedding, int limit) {
+    std::vector<ChunkSearchHit> out;
+    std::unique_ptr<sql::PreparedStatement> ps(conn_->prepareStatement(
+        "SELECT file_id, file_path, chunk_key, start_line, end_line, content, "
+        "       (embedding <*> ?) AS score, is_test "
+        "FROM code_chunks "
+        "WHERE embedding IS NOT NULL "
+        "ORDER BY score DESC "
+        "LIMIT ?"));
+    ps->setString(1, queryEmbedding);
+    ps->setInt(2, limit);
+    std::unique_ptr<sql::ResultSet> rs(ps->executeQuery());
+    while (rs->next()) {
+        ChunkSearchHit h;
+        h.file_id    = rs->getInt64(1);
+        h.file_path  = rs->getString(2);
+        h.chunk_key  = rs->getString(3);
+        h.start_line = rs->getInt(4);
+        h.end_line   = rs->getInt(5);
+        h.content    = rs->getString(6);
+        h.score      = rs->getDouble(7);
+        h.is_test    = rs->getBoolean(8);
+        out.push_back(std::move(h));
+    }
+    return out;
+}
+
+void SingleStoreClient::updateChunkEmbedding(
+    const std::string& file_path, const std::string& chunk_key,
+    const std::string& embeddingJson) {
+    std::unique_ptr<sql::PreparedStatement> ps(conn_->prepareStatement(
+        "UPDATE code_chunks SET embedding = ? "
+        "WHERE file_path = ? AND chunk_key = ?"));
+    ps->setString(1, embeddingJson);
+    ps->setString(2, file_path);
+    ps->setString(3, chunk_key);
+    ps->execute();
+}
+
+void SingleStoreClient::updateCommentEmbedding(
+    const std::string& file_path, const std::string& comment_id,
+    const std::string& embeddingJson) {
+    std::unique_ptr<sql::PreparedStatement> ps(conn_->prepareStatement(
+        "UPDATE code_comments SET embedding = ? "
+        "WHERE file_path = ? AND comment_id = ?"));
+    ps->setString(1, embeddingJson);
+    ps->setString(2, file_path);
+    ps->setString(3, comment_id);
+    ps->execute();
+}
+
+std::vector<SingleStoreClient::UnembeddedRow>
+SingleStoreClient::unembeddedChunks(int limit) {
+    std::vector<UnembeddedRow> out;
+    std::unique_ptr<sql::PreparedStatement> ps(conn_->prepareStatement(
+        "SELECT file_path, chunk_key, content "
+        "FROM code_chunks WHERE embedding IS NULL LIMIT ?"));
+    ps->setInt(1, limit);
+    std::unique_ptr<sql::ResultSet> rs(ps->executeQuery());
+    while (rs->next()) {
+        UnembeddedRow r;
+        r.file_path = rs->getString(1);
+        r.key       = rs->getString(2);
+        r.content   = rs->getString(3);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+std::vector<SingleStoreClient::UnembeddedRow>
+SingleStoreClient::unembeddedComments(int limit, bool onlyHighValue) {
+    std::vector<UnembeddedRow> out;
+    std::string sql =
+        "SELECT file_path, comment_id, content "
+        "FROM code_comments WHERE embedding IS NULL";
+    if (onlyHighValue) sql += " AND is_high_value = 1";
+    sql += " LIMIT ?";
+    std::unique_ptr<sql::PreparedStatement> ps(conn_->prepareStatement(sql));
+    ps->setInt(1, limit);
+    std::unique_ptr<sql::ResultSet> rs(ps->executeQuery());
+    while (rs->next()) {
+        UnembeddedRow r;
+        r.file_path = rs->getString(1);
+        r.key       = rs->getString(2);
+        r.content   = rs->getString(3);
+        out.push_back(std::move(r));
+    }
     return out;
 }
 

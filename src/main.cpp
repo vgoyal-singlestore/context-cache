@@ -11,6 +11,7 @@
 #include "jira_parser.h"
 #include "singlestore_client.h"
 #include "index_service.h"
+#include "embedder.h"
 #include "retriever.h"
 #include "prompt_compiler.h"
 
@@ -66,6 +67,17 @@ int main(int argc, char** argv) {
                 db.snapshotRestore(snapDir);
             }
             cc::Retriever retr(cfg.retrieval, db);
+            if (cfg.indexing.embed_enabled) {
+                try {
+                    std::filesystem::path mdir = cfg.indexing.embed_model_dir;
+                    if (mdir.is_relative()) mdir = cfgPath.parent_path() / mdir;
+                    retr.setEmbedder(std::make_shared<cc::Embedder>(
+                        mdir / "model.onnx", mdir / "vocab.txt"));
+                } catch (const std::exception& e) {
+                    std::cerr << "  embedder unavailable: " << e.what()
+                              << " (falling back to lexical-only)\n";
+                }
+            }
             auto ranked = retr.retrieve(jira);
 
             cc::PromptCompiler pc(cfg.compiler);
@@ -161,6 +173,17 @@ int main(int argc, char** argv) {
                 db.snapshotRestore(snapDir);
             }
             cc::Retriever retr(cfg.retrieval, db);
+            if (cfg.indexing.embed_enabled) {
+                try {
+                    std::filesystem::path mdir = cfg.indexing.embed_model_dir;
+                    if (mdir.is_relative()) mdir = cfgPath.parent_path() / mdir;
+                    retr.setEmbedder(std::make_shared<cc::Embedder>(
+                        mdir / "model.onnx", mdir / "vocab.txt"));
+                } catch (const std::exception& e) {
+                    std::cerr << "  embedder unavailable: " << e.what()
+                              << " (falling back to lexical-only)\n";
+                }
+            }
             auto ranked = retr.retrieve(jira);
             std::cout << "Title: " << jira.title << "\n";
             std::cout << "Identifiers (" << jira.identifiers.size() << "): ";
@@ -177,6 +200,36 @@ int main(int argc, char** argv) {
                 for (std::size_t r = 0; r < c.reasons.size() && r < 3; ++r)
                     std::cout << "     * " << c.reasons[r] << "\n";
             }
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n"; return 1;
+        }
+        return 0;
+    }
+
+    if (cmd == "embed-test") {
+        try {
+            std::filesystem::path modelDir = "models/bge-small-en-v1.5";
+            if (argc > 2) modelDir = argv[2];
+            cc::Embedder emb(modelDir / "model.onnx", modelDir / "vocab.txt");
+            std::vector<std::string> texts = {
+                "stored procedure calling into another stored procedure",
+                "SP invocation inside process list",
+                "unrelated: json serializer nullable array",
+            };
+            auto t0 = std::chrono::steady_clock::now();
+            auto vecs = emb.embedBatch(texts);
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            auto dot = [](const std::vector<float>& a, const std::vector<float>& b) {
+                double s = 0.0;
+                for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
+                return s;
+            };
+            std::cout << "embedded " << texts.size() << " texts in " << ms << "ms\n";
+            std::cout << "cos(0,1) = " << dot(vecs[0], vecs[1])
+                      << "  (should be high, both about SP+processlist)\n";
+            std::cout << "cos(0,2) = " << dot(vecs[0], vecs[2])
+                      << "  (should be low, unrelated topics)\n";
         } catch (const std::exception& e) {
             std::cerr << "error: " << e.what() << "\n"; return 1;
         }
@@ -282,6 +335,8 @@ int main(int argc, char** argv) {
                       << "  code chunks written:  " << s.chunks_written << "\n"
                       << "  comments written:     " << s.comments_written << "\n"
                       << "  commits indexed:      " << s.commits_indexed << "\n"
+                      << "  chunks embedded:      " << s.chunks_embedded << "\n"
+                      << "  comments embedded:    " << s.comments_embedded << "\n"
                       << "  errors:               " << s.errors << "\n"
                       << "  duration:             " << (s.elapsed_ms / 1000.0) << "s\n";
         } catch (const std::exception& e) {

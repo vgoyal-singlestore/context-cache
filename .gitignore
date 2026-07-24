@@ -5,3 +5,7 @@ testdata/
 # Users copy .contextcache.example.json to .contextcache.json and edit
 # it with local paths — the real config should stay out of the repo.
 /.contextcache.json
+
+# Local ML model + ONNX Runtime — too large for git, download separately
+models/
+third_party/onnxruntime/
