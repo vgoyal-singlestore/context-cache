@@ -9,3 +9,6 @@ testdata/
 # Local ML model + ONNX Runtime — too large for git, download separately
 models/
 third_party/onnxruntime/
+
+# Snapshot round-trip test scratch
+.contextcache-test/

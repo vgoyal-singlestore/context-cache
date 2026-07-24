@@ -238,10 +238,18 @@ int main(int argc, char** argv) {
 
     if (cmd == "save") {
         try {
-            auto cfgPath = cc::findConfigFile();
+            std::filesystem::path cfgPath;
+            std::filesystem::path snapOverride;
+            for (int i = 2; i < argc; ++i) {
+                std::string a = argv[i];
+                if (a == "--config" && i + 1 < argc) cfgPath = argv[++i];
+                else if (a == "--dir" && i + 1 < argc) snapOverride = argv[++i];
+            }
+            if (cfgPath.empty()) cfgPath = cc::findConfigFile();
             auto cfg = cc::loadConfig(cfgPath);
             cc::SingleStoreClient db(cfg.database);
-            auto snapDir = cfgPath.parent_path() / ".contextcache" / "snapshot";
+            auto snapDir = !snapOverride.empty() ? snapOverride
+                : cfgPath.parent_path() / ".contextcache" / "snapshot";
             auto t0 = std::chrono::steady_clock::now();
             auto n = db.snapshotSave(snapDir);
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -261,11 +269,19 @@ int main(int argc, char** argv) {
 
     if (cmd == "restore") {
         try {
-            auto cfgPath = cc::findConfigFile();
+            std::filesystem::path cfgPath;
+            std::filesystem::path snapOverride;
+            for (int i = 2; i < argc; ++i) {
+                std::string a = argv[i];
+                if (a == "--config" && i + 1 < argc) cfgPath = argv[++i];
+                else if (a == "--dir" && i + 1 < argc) snapOverride = argv[++i];
+            }
+            if (cfgPath.empty()) cfgPath = cc::findConfigFile();
             auto cfg = cc::loadConfig(cfgPath);
             cc::SingleStoreClient db(cfg.database);
             db.ensureSchema();
-            auto snapDir = cfgPath.parent_path() / ".contextcache" / "snapshot";
+            auto snapDir = !snapOverride.empty() ? snapOverride
+                : cfgPath.parent_path() / ".contextcache" / "snapshot";
             auto t0 = std::chrono::steady_clock::now();
             auto n = db.snapshotRestore(snapDir);
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -347,7 +363,13 @@ int main(int argc, char** argv) {
 
     if (cmd == "db-test") {
         try {
-            auto cfg = cc::loadConfig(cc::findConfigFile());
+            std::filesystem::path cfgPath;
+            for (int i = 2; i < argc; ++i) {
+                std::string a = argv[i];
+                if (a == "--config" && i + 1 < argc) cfgPath = argv[++i];
+            }
+            if (cfgPath.empty()) cfgPath = cc::findConfigFile();
+            auto cfg = cc::loadConfig(cfgPath);
             cc::SingleStoreClient db(cfg.database);
             db.ensureSchema();
             auto c = db.counts();

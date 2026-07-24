@@ -802,6 +802,35 @@ namespace {
 
 using json = nlohmann::json;
 
+// nlohmann::json rejects invalid UTF-8 in string values. Some rows in
+// SingleStore contain bytes that make it past our INSERT-time sanitizer
+// (e.g. from an older index run) or come through the driver in a form the
+// JSON serializer refuses. Re-sanitize on the way out.
+static std::string sanitizeUtf8(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    std::size_t i = 0;
+    while (i < in.size()) {
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        std::size_t len = 0;
+        if      (c < 0x80)             len = 1;
+        else if ((c & 0xE0) == 0xC0)   len = 2;
+        else if ((c & 0xF0) == 0xE0)   len = 3;
+        else if ((c & 0xF8) == 0xF0)   len = 4;
+        else                           { out.push_back('?'); ++i; continue; }
+        if (i + len > in.size()) { out.push_back('?'); ++i; continue; }
+        bool ok = true;
+        for (std::size_t k = 1; k < len; ++k) {
+            unsigned char cc = static_cast<unsigned char>(in[i + k]);
+            if ((cc & 0xC0) != 0x80) { ok = false; break; }
+        }
+        if (!ok) { out.push_back('?'); ++i; continue; }
+        for (std::size_t k = 0; k < len; ++k) out.push_back(in[i + k]);
+        i += len;
+    }
+    return out;
+}
+
 void writeStreaming(const std::filesystem::path& path,
                     std::unique_ptr<sql::ResultSet> rs,
                     const std::vector<std::string>& colTypes,
@@ -822,18 +851,23 @@ void writeStreaming(const std::filesystem::path& path,
             //   n  = nullable string (null in JSON when SQL NULL) — used
             //        for VECTOR columns and any other optional text.
             switch (kind) {
-                case 's': row[name] = rs->getString(idx); break;
+                case 's': row[name] = sanitizeUtf8(rs->getString(idx)); break;
                 case 'i': row[name] = rs->getInt64(idx);  break;
                 case 'b': row[name] = rs->getBoolean(idx);break;
                 case 'n': {
                     std::string v = rs->getString(idx);
                     if (rs->wasNull()) row[name] = nullptr;
-                    else               row[name] = v;
+                    else               row[name] = sanitizeUtf8(v);
                     break;
                 }
             }
         }
-        f << row.dump() << "\n";
+        // dump() defaults to strict UTF-8 validation. Some rows survive
+        // our sanitize pass but nlohmann still complains — use its
+        // "replace" error handler so a bad byte becomes U+FFFD instead of
+        // throwing.
+        f << row.dump(-1, ' ', false, json::error_handler_t::replace)
+          << "\n";
         counter++;
     }
 }
@@ -855,11 +889,14 @@ SingleStoreClient::snapshotSave(const std::filesystem::path& dir) {
         {"i:id","s:path","s:content_hash","i:size_bytes","s:language","b:is_test"},
         n.files);
 
+    // `embedding :> JSON` casts a VECTOR to a JSON array text so we can
+    // round-trip it through JSONL. `embedding :> TEXT` would return raw
+    // packed float32 bytes, which can't be reparsed on restore.
     writeStreaming(dir / "code_chunks.jsonl",
         q("SELECT chunk_key, file_id, file_path, start_line, end_line, "
           "content, tokens, is_test, "
-          "CASE WHEN embedding IS NULL THEN NULL ELSE embedding :> TEXT END "
-          "  AS embedding "
+          "CASE WHEN embedding IS NULL THEN NULL "
+          "     ELSE embedding :> JSON END AS embedding "
           "FROM code_chunks"),
         {"s:chunk_key","i:file_id","s:file_path","i:start_line","i:end_line",
          "s:content","s:tokens","b:is_test","n:embedding"},
@@ -868,8 +905,8 @@ SingleStoreClient::snapshotSave(const std::filesystem::path& dir) {
     writeStreaming(dir / "code_comments.jsonl",
         q("SELECT comment_id, file_path, start_line, end_line, content, tokens, "
           "attached_chunk_key, kind, is_todo, is_high_value, "
-          "CASE WHEN embedding IS NULL THEN NULL ELSE embedding :> TEXT END "
-          "  AS embedding "
+          "CASE WHEN embedding IS NULL THEN NULL "
+          "     ELSE embedding :> JSON END AS embedding "
           "FROM code_comments"),
         {"s:comment_id","s:file_path","i:start_line","i:end_line","s:content",
          "s:tokens","s:attached_chunk_key","s:kind","b:is_todo","b:is_high_value",
@@ -920,10 +957,15 @@ long long loadJsonl(sql::Connection* conn,
         if (i) colList += ",";
         colList += colTypes[i].substr(colTypes[i].find(':') + 1);
     }
+    // Per-column placeholder. Nullable string columns (n:) get NULLIF so
+    // an empty-string sentinel becomes SQL NULL; the driver's setNull is
+    // fussy, and SingleStore casts an array-literal string to VECTOR
+    // implicitly.
     std::string placeholder = "(";
     for (std::size_t i = 0; i < colTypes.size(); ++i) {
         if (i) placeholder += ",";
-        placeholder += "?";
+        char kind = colTypes[i][0];
+        placeholder += (kind == 'n') ? "NULLIF(?, '')" : "?";
     }
     placeholder += ")";
 
@@ -947,7 +989,7 @@ long long loadJsonl(sql::Connection* conn,
                     case 'n': {
                         auto it = row.find(name);
                         if (it == row.end() || it->is_null()) {
-                            ps->setNull(p++, 0);
+                            ps->setString(p++, std::string());
                         } else {
                             ps->setString(p++, it->get<std::string>());
                         }

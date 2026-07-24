@@ -1,0 +1,38 @@
+{
+  "repository": {
+    "root": "/home/deadpool/memsql/network",
+    "exclude": [".git"],
+    "extensions": [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"],
+    "max_file_bytes": 2000000
+  },
+  "indexing": {
+    "lines_per_chunk": 120,
+    "overlap_lines": 15,
+    "max_chunk_chars": 20000,
+    "index_git": false,
+    "embed_enabled": false
+  },
+  "retrieval": {
+    "max_exact_identifiers": 6,
+    "max_code_candidates": 60,
+    "max_comment_candidates": 20,
+    "max_history_candidates": 10
+  },
+  "compiler": {
+    "max_prompt_tokens": 20000,
+    "max_code_chunks": 18,
+    "max_test_chunks": 5,
+    "max_history_items": 3,
+    "max_chunks_per_file": 4
+  },
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "database": "contextcache_test",
+    "user": "root",
+    "password": ""
+  },
+  "output": {
+    "dir": ".contextcache-test/output"
+  }
+}
