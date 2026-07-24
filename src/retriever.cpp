@@ -117,6 +117,11 @@ std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
 
     // Path 1: exact identifier search. Each identifier queried individually
     // so we can label per-identifier reasons.
+    //
+    // We fetch a hit budget larger than max_code_candidates so we can
+    // detect over-common identifiers (e.g. "SQL", "DB") that match the
+    // entire candidate cap and would flood the ranking. When that happens,
+    // dampen their signal weight.
     {
         int used = 0;
         for (const auto& id : jira.identifiers) {
@@ -125,10 +130,19 @@ std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
             auto hits = db_.searchChunks(id, cfg_.max_code_candidates);
             normalizeInPlace(hits);
             if (!hits.empty()) {
+                // Simple IDF-ish dampener: if this identifier returned as
+                // many hits as the fetch cap, treat it as noisy and
+                // scale the signal way down. Real IDF would query total
+                // chunk count, but this proxy is cheap and works.
+                double weight = 1.0;
+                if (static_cast<int>(hits.size()) >= cfg_.max_code_candidates) {
+                    weight = 0.1;
+                }
                 for (const auto& h : hits) {
                     auto& c = touch(h);
-                    c.signals["exact_identifier_match"] += h.score;
-                    c.reasons.push_back("exact identifier: " + id);
+                    c.signals["exact_identifier_match"] += h.score * weight;
+                    c.reasons.push_back("exact identifier: " + id +
+                        (weight < 1.0 ? " (dampened: too common)" : ""));
                 }
                 used++;
             }
@@ -137,10 +151,15 @@ std::vector<RetrievalCandidate> Retriever::retrieve(const JiraTask& jira) {
                 std::string q = joinTerms(subs, 8);
                 auto subHits = db_.searchChunks(q, cfg_.max_code_candidates);
                 normalizeInPlace(subHits);
+                double weight = 1.0;
+                if (static_cast<int>(subHits.size()) >= cfg_.max_code_candidates) {
+                    weight = 0.1;
+                }
                 for (const auto& h : subHits) {
                     auto& c = touch(h);
-                    c.signals["normalized_full_text_score"] += h.score;
-                    c.reasons.push_back("identifier tokens: " + id);
+                    c.signals["normalized_full_text_score"] += h.score * weight;
+                    c.reasons.push_back("identifier tokens: " + id +
+                        (weight < 1.0 ? " (dampened: too common)" : ""));
                 }
             }
         }

@@ -46,7 +46,12 @@ const std::unordered_set<std::string>& sqlKeywords() {
         "DOUBLE","REAL","VARCHAR","CHAR","TEXT","LONGTEXT","BLOB","DATE",
         "TIME","TIMESTAMP","DATETIME","YEAR","JSON","BOOL","BOOLEAN","ARRAY",
         "COMMIT","ROLLBACK","BEGIN","START","TRANSACTION","SAVEPOINT",
-        "MEMSQL","SINGLESTORE","SHOW","USE","EXPLAIN","DESCRIBE"
+        "MEMSQL","SINGLESTORE","SHOW","USE","EXPLAIN","DESCRIBE",
+        // Standalone jargon that gets uppercase-mentioned in Jiras but
+        // matches thousands of chunks in a SQL engine's source. These
+        // aren't SQL keywords per se, just noisy bare tokens.
+        "SQL","DDL","DML","DQL","API","RPC","URL","URI","UI","CLI",
+        "DB","OS","IO","HTTP","JSON","XML","CSV","UTF","ASCII","ID"
     };
     return s;
 }
