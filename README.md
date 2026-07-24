@@ -80,25 +80,39 @@ re-discovering the codebase.
 # 1. C++ deps (Debian/Ubuntu — package names vary by distro)
 sudo apt install -y cmake libmariadb-dev libmysqlcppconn-dev
 
-# 2. Build
+# 2. ONNX Runtime + embedding model (optional — needed only for vector search)
+mkdir -p third_party/onnxruntime models/bge-small-en-v1.5
+curl -sL https://github.com/microsoft/onnxruntime/releases/download/v1.19.2/onnxruntime-linux-x64-1.19.2.tgz | \
+    tar xzf - -C /tmp && \
+    mv /tmp/onnxruntime-linux-x64-1.19.2/include third_party/onnxruntime/ && \
+    mv /tmp/onnxruntime-linux-x64-1.19.2/lib third_party/onnxruntime/
+
+BGE=https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main
+curl -sL -o models/bge-small-en-v1.5/model.onnx  $BGE/onnx/model.onnx
+curl -sL -o models/bge-small-en-v1.5/vocab.txt   $BGE/vocab.txt
+curl -sL -o models/bge-small-en-v1.5/config.json $BGE/config.json
+
+# 3. Build
 mkdir build && cd build && cmake .. && make -j
 
-# 3. Bring up a local SingleStore cluster on 127.0.0.1:3306
+# 4. Bring up a local SingleStore cluster on 127.0.0.1:3306
 #    (use whatever mechanism you already use)
 #    Then, in any MySQL-protocol client:
 #      CREATE DATABASE IF NOT EXISTS contextcache;
 
-# 4. Config
+# 5. Config
 cp .contextcache.example.json .contextcache.json
-$EDITOR .contextcache.json   # set repository.root to your repo
+$EDITOR .contextcache.json   # set repository.root; flip embed_enabled=true if you fetched the model
 
-# 5. Index the repo (first run: minutes; incremental: subseconds)
+# 6. Index the repo (first run: minutes; incremental: subseconds)
 ./build/ctxcache index
 ```
 
 Requires g++ 11+, CMake 3.16+, Git, and a SingleStore 8.x-11.x cluster
-with columnstore+FULLTEXT support. `nlohmann/json` is vendored under
-`third_party/`.
+with columnstore+FULLTEXT+VECTOR support. `nlohmann/json` is vendored
+under `third_party/`. ONNX Runtime and the embedding model are required
+only if you enable vector search (`embed_enabled: true`) — the tool
+works lexical-only otherwise.
 
 ## Other commands
 
@@ -137,15 +151,17 @@ stored twice: raw for display, and CamelCase-/snake_case-split into a
 `tokens` column that feeds the FULLTEXT index (the FT tokenizer treats
 `writeNullableArray` as one token otherwise).
 
-**Preparation** (`ctxcache prepare`) — parse Jira → 7 retrieval paths
+**Preparation** (`ctxcache prepare`) — parse Jira → 8 retrieval paths
 against the DB (exact identifier / identifier-tokens / phrase / error /
-keywords / filename / git history / attached comments) → merge by
-chunk_key → apply the weighted score formula:
+keywords / filename / git history / attached comments / vector
+similarity when `embed_enabled`) → merge by chunk_key → apply the
+weighted score formula:
 
 ```
 score = 10*exact_id + 9*exact_error + 8*comment_phrase + 7*phrase
-      + 6*historical_commit + 5*normalized_ft + 4*filename + 3.5*related_test
-      + 3*attached_comment + 2.5*include_or_header + 2.5*git_cochange
+      + 7*vector_similarity + 6*historical_commit + 5*normalized_ft
+      + 4*filename + 3.5*related_test + 3*attached_comment
+      + 2.5*include_or_header + 2.5*git_cochange
       - noise_penalties
 ```
 

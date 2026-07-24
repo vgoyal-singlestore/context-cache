@@ -815,10 +815,22 @@ void writeStreaming(const std::filesystem::path& path,
             std::string name = col.substr(col.find(':') + 1);
             char kind = col[0];
             unsigned int idx = static_cast<unsigned int>(i + 1);
+            // Kinds:
+            //   s  = string (empty when NULL)
+            //   i  = int64
+            //   b  = bool
+            //   n  = nullable string (null in JSON when SQL NULL) — used
+            //        for VECTOR columns and any other optional text.
             switch (kind) {
                 case 's': row[name] = rs->getString(idx); break;
                 case 'i': row[name] = rs->getInt64(idx);  break;
                 case 'b': row[name] = rs->getBoolean(idx);break;
+                case 'n': {
+                    std::string v = rs->getString(idx);
+                    if (rs->wasNull()) row[name] = nullptr;
+                    else               row[name] = v;
+                    break;
+                }
             }
         }
         f << row.dump() << "\n";
@@ -845,16 +857,23 @@ SingleStoreClient::snapshotSave(const std::filesystem::path& dir) {
 
     writeStreaming(dir / "code_chunks.jsonl",
         q("SELECT chunk_key, file_id, file_path, start_line, end_line, "
-          "content, tokens, is_test FROM code_chunks"),
+          "content, tokens, is_test, "
+          "CASE WHEN embedding IS NULL THEN NULL ELSE embedding :> TEXT END "
+          "  AS embedding "
+          "FROM code_chunks"),
         {"s:chunk_key","i:file_id","s:file_path","i:start_line","i:end_line",
-         "s:content","s:tokens","b:is_test"},
+         "s:content","s:tokens","b:is_test","n:embedding"},
         n.chunks);
 
     writeStreaming(dir / "code_comments.jsonl",
         q("SELECT comment_id, file_path, start_line, end_line, content, tokens, "
-          "attached_chunk_key, kind, is_todo, is_high_value FROM code_comments"),
+          "attached_chunk_key, kind, is_todo, is_high_value, "
+          "CASE WHEN embedding IS NULL THEN NULL ELSE embedding :> TEXT END "
+          "  AS embedding "
+          "FROM code_comments"),
         {"s:comment_id","s:file_path","i:start_line","i:end_line","s:content",
-         "s:tokens","s:attached_chunk_key","s:kind","b:is_todo","b:is_high_value"},
+         "s:tokens","s:attached_chunk_key","s:kind","b:is_todo","b:is_high_value",
+         "n:embedding"},
         n.comments);
 
     writeStreaming(dir / "commits.jsonl",
@@ -874,7 +893,8 @@ SingleStoreClient::snapshotSave(const std::filesystem::path& dir) {
     manifest["comments"] = n.comments;
     manifest["commits"] = n.commits;
     manifest["commit_files"] = n.commit_files;
-    manifest["schema_version"] = 1;
+    // v2: added embedding columns on code_chunks + code_comments.
+    manifest["schema_version"] = 2;
     std::ofstream mf(dir / "manifest.json");
     mf << manifest.dump(2);
     return n;
@@ -924,6 +944,15 @@ long long loadJsonl(sql::Connection* conn,
                     case 's': ps->setString(p++, row.value(name, std::string())); break;
                     case 'i': ps->setInt64(p++, row.value(name, (long long)0));   break;
                     case 'b': ps->setBoolean(p++, row.value(name, false));        break;
+                    case 'n': {
+                        auto it = row.find(name);
+                        if (it == row.end() || it->is_null()) {
+                            ps->setNull(p++, 0);
+                        } else {
+                            ps->setString(p++, it->get<std::string>());
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -960,12 +989,13 @@ SingleStoreClient::snapshotRestore(const std::filesystem::path& dir) {
 
     n.chunks = loadJsonl(conn_.get(), dir / "code_chunks.jsonl", "code_chunks",
         {"s:chunk_key","i:file_id","s:file_path","i:start_line","i:end_line",
-         "s:content","s:tokens","b:is_test"},
+         "s:content","s:tokens","b:is_test","n:embedding"},
         50);
 
     n.comments = loadJsonl(conn_.get(), dir / "code_comments.jsonl", "code_comments",
         {"s:comment_id","s:file_path","i:start_line","i:end_line","s:content",
-         "s:tokens","s:attached_chunk_key","s:kind","b:is_todo","b:is_high_value"},
+         "s:tokens","s:attached_chunk_key","s:kind","b:is_todo","b:is_high_value",
+         "n:embedding"},
         100);
 
     n.commits = loadJsonl(conn_.get(), dir / "commits.jsonl", "commits",
