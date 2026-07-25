@@ -45,6 +45,16 @@ struct CompilerConfig {
     int max_chunks_per_file = 4;
 };
 
+struct LlmConfigBlock {
+    bool enabled = false;
+    std::string provider = "bedrock";
+    std::string model_id = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+    std::string region = "us-east-1";
+    int max_tokens = 4096;
+    double temperature = 0.0;
+    int timeout_seconds = 120;
+};
+
 struct DatabaseConfig {
     std::string host = "127.0.0.1";
     int port = 3306;
@@ -64,6 +74,7 @@ struct Config {
     CompilerConfig compiler;
     DatabaseConfig database;
     OutputConfig output;
+    LlmConfigBlock llm;
 };
 
 Config loadConfig(const std::filesystem::path& configPath);

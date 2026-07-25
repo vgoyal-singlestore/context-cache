@@ -85,6 +85,16 @@ Config loadConfig(const std::filesystem::path& configPath) {
         const auto& r = j["output"];
         if (r.contains("dir")) c.output.dir = r["dir"].get<std::string>();
     }
+    if (j.contains("llm")) {
+        const auto& r = j["llm"];
+        assignIfPresent(r, "enabled", c.llm.enabled);
+        assignIfPresent(r, "provider", c.llm.provider);
+        assignIfPresent(r, "model_id", c.llm.model_id);
+        assignIfPresent(r, "region", c.llm.region);
+        assignIfPresent(r, "max_tokens", c.llm.max_tokens);
+        assignIfPresent(r, "temperature", c.llm.temperature);
+        assignIfPresent(r, "timeout_seconds", c.llm.timeout_seconds);
+    }
 
     if (c.repository.root.empty()) {
         throw std::runtime_error("config missing repository.root");

@@ -24,6 +24,9 @@ add_executable(ctxcache
     src/comment_extractor.cpp
     src/git_indexer.cpp
     src/embedder.cpp
+    src/aws_sigv4.cpp
+    src/llm_client.cpp
+    src/repo_tools.cpp
     src/retriever.cpp
     src/prompt_compiler.cpp
 )
@@ -36,9 +39,14 @@ target_include_directories(ctxcache PRIVATE
 
 target_link_directories(ctxcache PRIVATE ${ORT_DIR}/lib)
 
+find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED)
+
 target_link_libraries(ctxcache PRIVATE
     mysqlcppconn
     onnxruntime
+    CURL::libcurl
+    OpenSSL::Crypto
     pthread
 )
 

@@ -12,6 +12,8 @@
 #include "singlestore_client.h"
 #include "index_service.h"
 #include "embedder.h"
+#include "llm_client.h"
+#include "repo_tools.h"
 #include "retriever.h"
 #include "prompt_compiler.h"
 
@@ -29,6 +31,8 @@ int main(int argc, char** argv) {
                      "  ctxcache prepare <jira.txt>  compile prompt for a Jira\n"
                      "  ctxcache inspect <jira.txt>  show retrieval signals without writing output\n"
                      "  ctxcache scan                walk repo and report file counts\n"
+                     "  ctxcache llm-test [prompt]   sanity-check Bedrock connectivity\n"
+                     "  ctxcache compare <jira.txt>  benchmark direct LLM vs. ContextCache+LLM\n"
                      "  ctxcache save                dump DB tables to .contextcache/snapshot\n"
                      "  ctxcache restore             replay snapshot back into the DB\n"
                      "  ctxcache chunk-preview <f>   print chunk boundaries for one file\n"
@@ -200,6 +204,349 @@ int main(int argc, char** argv) {
                 for (std::size_t r = 0; r < c.reasons.size() && r < 3; ++r)
                     std::cout << "     * " << c.reasons[r] << "\n";
             }
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n"; return 1;
+        }
+        return 0;
+    }
+
+    if (cmd == "compare") {
+        // Runs two paths against the same Jira and records everything for
+        // later analysis. Path A is baseline (Claude with just the Jira
+        // text). Path B is our tool (compiled evidence prompt). A third
+        // Claude call judges both answers side-by-side.
+        if (argc < 3) {
+            std::cerr << "usage: ctxcache compare <jira.txt> [--config PATH]\n";
+            return 1;
+        }
+        try {
+            std::filesystem::path jiraPath = argv[2];
+            std::filesystem::path cfgPath;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                if (a == "--config" && i + 1 < argc) cfgPath = argv[++i];
+            }
+            if (cfgPath.empty()) cfgPath = cc::findConfigFile();
+            auto cfg = cc::loadConfig(cfgPath);
+            if (!cfg.llm.enabled) {
+                std::cerr << "llm.enabled must be true for compare\n";
+                return 1;
+            }
+
+            // Read the raw Jira text.
+            std::string rawJira;
+            {
+                std::ifstream f(jiraPath, std::ios::binary);
+                if (!f) throw std::runtime_error("cannot open " + jiraPath.string());
+                std::ostringstream ss; ss << f.rdbuf();
+                rawJira = ss.str();
+            }
+
+            // Path B first — it's slower and we want its output as input to
+            // the judge alongside path A.
+            std::cout << "==> Path B (ContextCache + LLM)\n";
+            cc::JiraParser jp;
+            auto jira = jp.parseFile(jiraPath);
+            cc::SingleStoreClient db(cfg.database);
+            db.ensureSchema();
+            cc::Retriever retr(cfg.retrieval, db);
+            if (cfg.indexing.embed_enabled) {
+                try {
+                    std::filesystem::path mdir = cfg.indexing.embed_model_dir;
+                    if (mdir.is_relative()) mdir = cfgPath.parent_path() / mdir;
+                    retr.setEmbedder(std::make_shared<cc::Embedder>(
+                        mdir / "model.onnx", mdir / "vocab.txt"));
+                } catch (const std::exception&) {}
+            }
+            auto ranked = retr.retrieve(jira);
+            cc::PromptCompiler pc(cfg.compiler);
+            auto prompt = pc.compile(jira, ranked);
+
+            // Prepare LlmClient once, reuse.
+            cc::LlmConfig lc;
+            lc.provider = cfg.llm.provider;
+            lc.model_id = cfg.llm.model_id;
+            lc.region   = cfg.llm.region;
+            lc.max_tokens = cfg.llm.max_tokens;
+            lc.temperature = cfg.llm.temperature;
+            lc.timeout_seconds = cfg.llm.timeout_seconds;
+            cc::LlmClient client(lc);
+
+            auto now = []() {
+                return std::chrono::steady_clock::now();
+            };
+            auto ms_since = [](auto t0) {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+            };
+
+            // ---- Path A: agentic Claude with repo tools ----
+            // Fair baseline. Claude gets grep_repo / read_file / list_dir /
+            // search_files scoped to the repo. Loops until it emits an
+            // end_turn (final answer), or we hit caps.
+            std::cout << "==> Path A (agentic LLM with repo tools)\n";
+            const std::string baselineSystem =
+                "You are a senior C++ engineer investigating a Jira ticket "
+                "in the MemSQL/SingleStore engine. You have four read-only "
+                "tools: grep_repo, read_file, list_dir, search_files. "
+                "Investigate the repository until you can produce: "
+                "(1) likely subsystem, (2) real file paths and functions "
+                "to modify with line ranges, (3) minimal implementation plan, "
+                "(4) regression-test plan, (5) uncertainties. Cite real code "
+                "you have read. Stop calling tools once you have enough "
+                "evidence.";
+            cc::RepoTools tools(cfg.repository.root);
+            std::vector<cc::LlmTool> toolDefs = {
+                {"grep_repo",    "Recursive grep over the repo.",     cc::RepoTools::schemaGrepRepo()},
+                {"read_file",    "Read a specific file line range.",  cc::RepoTools::schemaReadFile()},
+                {"list_dir",     "List entries of a directory.",      cc::RepoTools::schemaListDir()},
+                {"search_files", "Find files by glob or substring.",  cc::RepoTools::schemaSearchFiles()},
+            };
+
+            std::vector<cc::LlmMessage> convo = { cc::LlmMessage::userText(rawJira) };
+            long long msA = 0;
+            int aInTokens = 0, aOutTokens = 0;
+            int turnCount = 0;
+            constexpr int kMaxTurns = 50;
+            constexpr int kMaxTotalTokens = 200000;
+            cc::LlmResponse respA;
+            auto tA = now();
+            auto forceFinalAnswer = [&](const char* reason) {
+                std::cerr << "  path A: " << reason
+                          << ", forcing final answer\n";
+                convo.push_back(cc::LlmMessage::userText(
+                    "You have used enough tools. Do not call any more tools. "
+                    "Produce the final answer NOW using the evidence you have "
+                    "gathered: (1) likely subsystem, (2) real file paths and "
+                    "functions to modify with line ranges, (3) implementation "
+                    "plan, (4) regression tests, (5) uncertainties."));
+                respA = client.complete(baselineSystem, convo, /*tools=*/{});
+                aInTokens  += respA.input_tokens;
+                aOutTokens += respA.output_tokens;
+            };
+
+            while (true) {
+                turnCount++;
+                if (turnCount > kMaxTurns) {
+                    forceFinalAnswer("hit turn cap");
+                    break;
+                }
+                if (aInTokens + aOutTokens > kMaxTotalTokens) {
+                    forceFinalAnswer("hit token cap");
+                    break;
+                }
+                auto r = client.complete(baselineSystem, convo, toolDefs);
+                aInTokens  += r.input_tokens;
+                aOutTokens += r.output_tokens;
+                std::cout << "  turn " << turnCount << ": "
+                          << r.input_tokens << " in / "
+                          << r.output_tokens << " out, "
+                          << "stop=" << r.stop_reason << "\n";
+
+                // Record the assistant turn verbatim (all content blocks).
+                convo.push_back({ "assistant", r.content });
+
+                if (r.stop_reason != "tool_use") {
+                    respA = r;
+                    break;
+                }
+
+                // Build the user tool_result message covering every tool_use
+                // block the assistant emitted.
+                cc::LlmMessage toolReply;
+                toolReply.role = "user";
+                for (const auto& b : r.content) {
+                    if (b.kind != "tool_use") continue;
+                    bool isError = false;
+                    std::string out = tools.dispatch(b.tool_name, b.tool_input, &isError);
+                    // Cap each tool result to avoid drowning the context.
+                    constexpr std::size_t kMaxToolOut = 40'000;
+                    if (out.size() > kMaxToolOut) {
+                        out = out.substr(0, kMaxToolOut) + "\n[...truncated...]";
+                    }
+                    cc::LlmContent tr;
+                    tr.kind = "tool_result";
+                    tr.tool_id = b.tool_id;
+                    tr.text = out;
+                    tr.is_error = isError;
+                    toolReply.content.push_back(std::move(tr));
+                    std::cout << "    -> " << b.tool_name
+                              << " (" << out.size() << " bytes"
+                              << (isError ? ", ERROR" : "") << ")\n";
+                }
+                convo.push_back(std::move(toolReply));
+            }
+            msA = ms_since(tA);
+
+            // ---- Path B ----
+            auto tB = now();
+            auto respB = client.ask(
+                /*system=*/"",  // the compiled prompt carries its own ROLE section
+                prompt.text);
+            long long msB = ms_since(tB);
+
+            // ---- Judge ----
+            std::cout << "==> Judge\n";
+            std::string judgePrompt =
+                "You are grading two answers to a MemSQL Jira ticket.\n"
+                "Score EACH of A and B on four axes, 1..5 integers (5 best):\n"
+                "  - correct_subsystem: does the answer identify the right area?\n"
+                "  - cites_real_files: are the files/symbols mentioned real memsql code (not invented)?\n"
+                "  - actionable_plan: is the implementation plan concrete and specific?\n"
+                "  - hallucination_free: does it avoid claims not supported by evidence?\n"
+                "\n"
+                "Respond with ONLY a compact JSON object of shape:\n"
+                "  {\"a\": {\"correct_subsystem\":N,\"cites_real_files\":N,\"actionable_plan\":N,\"hallucination_free\":N,\"note\":\"...\"},\n"
+                "   \"b\": {\"correct_subsystem\":N,\"cites_real_files\":N,\"actionable_plan\":N,\"hallucination_free\":N,\"note\":\"...\"},\n"
+                "   \"winner\": \"a\" | \"b\" | \"tie\",\n"
+                "   \"reason\": \"one sentence\"}\n"
+                "\n"
+                "===== JIRA =====\n" + rawJira + "\n"
+                "===== ANSWER A (agentic LLM with repo tools) =====\n" +
+                respA.textOnly() + "\n"
+                "===== ANSWER B (ContextCache + LLM) =====\n" +
+                respB.textOnly() + "\n";
+            auto tJ = now();
+            auto respJ = client.ask("", judgePrompt);
+            long long msJ = ms_since(tJ);
+
+            nlohmann::json judgeParsed;
+            try {
+                // Judge may wrap its JSON in prose; find first '{' .. last '}'.
+                std::string judgeText = respJ.textOnly();
+                auto a = judgeText.find('{');
+                auto b = judgeText.rfind('}');
+                if (a != std::string::npos && b != std::string::npos && b > a) {
+                    judgeParsed = nlohmann::json::parse(
+                        judgeText.substr(a, b - a + 1));
+                }
+            } catch (const std::exception& e) {
+                judgeParsed["error"] = e.what();
+            }
+
+            // Compose result.
+            nlohmann::json out;
+            out["jira_path"] = jiraPath.string();
+            out["model_id"]  = lc.model_id;
+            out["a_agentic_llm"] = {
+                {"prompt_bytes", rawJira.size()},
+                {"response",     respA.textOnly()},
+                {"turns",        turnCount},
+                {"input_tokens", aInTokens},
+                {"output_tokens",aOutTokens},
+                {"wall_ms",      msA}
+            };
+            out["b_contextcache"] = {
+                {"prompt_bytes", prompt.text.size()},
+                {"prompt_estimated_tokens", prompt.estimated_tokens},
+                {"selected_files", prompt.selected_files},
+                {"selected_chunks", prompt.selected_chunk_keys.size()},
+                {"response",     respB.textOnly()},
+                {"input_tokens", respB.input_tokens},
+                {"output_tokens",respB.output_tokens},
+                {"wall_ms",      msB}
+            };
+            out["judge"] = {
+                {"input_tokens", respJ.input_tokens},
+                {"output_tokens",respJ.output_tokens},
+                {"wall_ms",      msJ},
+                {"raw",          respJ.textOnly()},
+                {"parsed",       judgeParsed}
+            };
+
+            // Write per-run JSON + append summary line.
+            std::filesystem::path outDir =
+                cfgPath.parent_path() / ".contextcache" / "compare";
+            std::filesystem::create_directories(outDir);
+            std::string stem = jiraPath.stem().string();
+            std::filesystem::path perRun = outDir / (stem + ".json");
+            {
+                std::ofstream f(perRun);
+                f << out.dump(2);
+            }
+            {
+                std::ofstream f(outDir / "summary.jsonl", std::ios::app);
+                nlohmann::json summary;
+                summary["jira"] = stem;
+                summary["a_tokens_in"]  = aInTokens;
+                summary["a_tokens_out"] = aOutTokens;
+                summary["a_turns"]      = turnCount;
+                summary["a_wall_ms"]    = msA;
+                summary["b_tokens_in"]  = respB.input_tokens;
+                summary["b_tokens_out"] = respB.output_tokens;
+                summary["b_wall_ms"]    = msB;
+                if (judgeParsed.contains("winner"))
+                    summary["winner"] = judgeParsed["winner"];
+                if (judgeParsed.contains("a") && judgeParsed.contains("b")) {
+                    auto sumOf = [](const nlohmann::json& j) {
+                        int s = 0;
+                        for (const auto& k :
+                            {"correct_subsystem","cites_real_files",
+                             "actionable_plan","hallucination_free"}) {
+                            s += j.value(k, 0);
+                        }
+                        return s;
+                    };
+                    summary["a_total_score"] = sumOf(judgeParsed["a"]);
+                    summary["b_total_score"] = sumOf(judgeParsed["b"]);
+                }
+                f << summary.dump() << "\n";
+            }
+
+            std::cout << "\n=== Summary ===\n";
+            std::cout << "A (agentic LLM): " << aInTokens
+                      << " in / " << aOutTokens << " out, "
+                      << turnCount << " turns, "
+                      << (msA / 1000.0) << "s\n";
+            std::cout << "B (ctxcache):    " << respB.input_tokens
+                      << " in / " << respB.output_tokens << " out, "
+                      << (msB / 1000.0) << "s\n";
+            std::cout << "Judge:           " << respJ.input_tokens
+                      << " in / " << respJ.output_tokens << " out, "
+                      << (msJ / 1000.0) << "s\n";
+            if (judgeParsed.contains("winner")) {
+                std::cout << "Winner: " << judgeParsed["winner"] << "\n";
+                if (judgeParsed.contains("reason"))
+                    std::cout << "Reason: " << judgeParsed["reason"] << "\n";
+            }
+            std::cout << "Written: " << perRun.string() << "\n";
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n"; return 1;
+        }
+        return 0;
+    }
+
+    if (cmd == "llm-test") {
+        try {
+            auto cfgPath = cc::findConfigFile();
+            auto cfg = cc::loadConfig(cfgPath);
+            if (!cfg.llm.enabled) {
+                std::cerr << "llm.enabled is false in config; flip it on to use.\n";
+                return 1;
+            }
+            cc::LlmConfig lc;
+            lc.provider = cfg.llm.provider;
+            lc.model_id = cfg.llm.model_id;
+            lc.region = cfg.llm.region;
+            lc.max_tokens = cfg.llm.max_tokens;
+            lc.temperature = cfg.llm.temperature;
+            lc.timeout_seconds = cfg.llm.timeout_seconds;
+            cc::LlmClient client(lc);
+            std::string userText = "Reply with the single word: OK";
+            if (argc > 2) userText = argv[2];
+            auto t0 = std::chrono::steady_clock::now();
+            auto resp = client.ask(
+                "You are a terse assistant. Answer as briefly as possible.",
+                userText);
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            std::cout << "model:  " << lc.model_id << "\n"
+                      << "region: " << lc.region << "\n"
+                      << "in/out tokens: " << resp.input_tokens
+                      << " / " << resp.output_tokens << "\n"
+                      << "stop:   " << resp.stop_reason << "\n"
+                      << "wall:   " << (ms / 1000.0) << "s\n"
+                      << "---\n" << resp.textOnly() << "\n";
         } catch (const std::exception& e) {
             std::cerr << "error: " << e.what() << "\n"; return 1;
         }
