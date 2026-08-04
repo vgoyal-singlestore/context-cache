@@ -32,7 +32,8 @@ int main(int argc, char** argv) {
                      "  ctxcache inspect <jira.txt>  show retrieval signals without writing output\n"
                      "  ctxcache scan                walk repo and report file counts\n"
                      "  ctxcache llm-test [prompt]   sanity-check Bedrock connectivity\n"
-                     "  ctxcache compare <jira.txt>  benchmark direct LLM vs. ContextCache+LLM\n"
+                     "  ctxcache compare <jira.txt> [--models m1,m2,...] [--judge-model M]\n"
+                     "                              benchmark agentic LLM vs. ContextCache+LLM\n"
                      "  ctxcache save                dump DB tables to .contextcache/snapshot\n"
                      "  ctxcache restore             replay snapshot back into the DB\n"
                      "  ctxcache chunk-preview <f>   print chunk boundaries for one file\n"
@@ -216,15 +217,32 @@ int main(int argc, char** argv) {
         // text). Path B is our tool (compiled evidence prompt). A third
         // Claude call judges both answers side-by-side.
         if (argc < 3) {
-            std::cerr << "usage: ctxcache compare <jira.txt> [--config PATH]\n";
+            std::cerr << "usage: ctxcache compare <jira.txt> "
+                         "[--config PATH] [--models m1,m2,...] "
+                         "[--judge-model M]\n";
             return 1;
         }
         try {
             std::filesystem::path jiraPath = argv[2];
             std::filesystem::path cfgPath;
+            std::vector<std::string> answerModels;
+            std::string judgeModelOverride;
             for (int i = 3; i < argc; ++i) {
                 std::string a = argv[i];
                 if (a == "--config" && i + 1 < argc) cfgPath = argv[++i];
+                else if (a == "--models" && i + 1 < argc) {
+                    std::string list = argv[++i];
+                    std::size_t s = 0;
+                    while (s < list.size()) {
+                        std::size_t e = list.find(',', s);
+                        if (e == std::string::npos) e = list.size();
+                        std::string tok = list.substr(s, e - s);
+                        if (!tok.empty()) answerModels.push_back(tok);
+                        s = e + 1;
+                    }
+                }
+                else if (a == "--judge-model" && i + 1 < argc)
+                    judgeModelOverride = argv[++i];
             }
             if (cfgPath.empty()) cfgPath = cc::findConfigFile();
             auto cfg = cc::loadConfig(cfgPath);
@@ -242,9 +260,9 @@ int main(int argc, char** argv) {
                 rawJira = ss.str();
             }
 
-            // Path B first — it's slower and we want its output as input to
-            // the judge alongside path A.
-            std::cout << "==> Path B (ContextCache + LLM)\n";
+            // Compile the ContextCache prompt once — it's deterministic
+            // and independent of the answer model.
+            std::cout << "==> Compiling ContextCache prompt (deterministic)\n";
             cc::JiraParser jp;
             auto jira = jp.parseFile(jiraPath);
             cc::SingleStoreClient db(cfg.database);
@@ -262,14 +280,33 @@ int main(int argc, char** argv) {
             cc::PromptCompiler pc(cfg.compiler);
             auto prompt = pc.compile(jira, ranked);
 
-            // Prepare LlmClient once, reuse.
-            cc::LlmConfig lc;
-            lc.provider = cfg.llm.provider;
-            lc.model_id = cfg.llm.model_id;
-            lc.region   = cfg.llm.region;
-            lc.max_tokens = cfg.llm.max_tokens;
-            lc.temperature = cfg.llm.temperature;
-            lc.timeout_seconds = cfg.llm.timeout_seconds;
+            // If no --models given, run once with the config's model.
+            if (answerModels.empty()) answerModels.push_back(cfg.llm.model_id);
+            std::string judgeModelId = judgeModelOverride.empty()
+                ? cfg.llm.model_id : judgeModelOverride;
+
+            // Base LlmConfig template — cloned per answer model.
+            auto makeLcFor = [&](const std::string& modelId) {
+                cc::LlmConfig lc;
+                lc.provider = cfg.llm.provider;
+                lc.model_id = modelId;
+                lc.region   = cfg.llm.region;
+                lc.max_tokens = cfg.llm.max_tokens;
+                lc.temperature = cfg.llm.temperature;
+                lc.timeout_seconds = cfg.llm.timeout_seconds;
+                return lc;
+            };
+
+            // Judge client is shared across all model runs of this Jira.
+            cc::LlmClient judgeClient(makeLcFor(judgeModelId));
+
+            // Rolling summary lines for the final stdout table.
+            std::vector<std::string> summaryLines;
+
+          for (const auto& answerModel : answerModels) {
+            std::cout << "\n########## MODEL: " << answerModel
+                      << " ##########\n";
+            cc::LlmConfig lc = makeLcFor(answerModel);
             cc::LlmClient client(lc);
 
             auto now = []() {
@@ -407,7 +444,7 @@ int main(int argc, char** argv) {
                 "===== ANSWER B (ContextCache + LLM) =====\n" +
                 respB.textOnly() + "\n";
             auto tJ = now();
-            auto respJ = client.ask("", judgePrompt);
+            auto respJ = judgeClient.ask("", judgePrompt);
             long long msJ = ms_since(tJ);
 
             nlohmann::json judgeParsed;
@@ -427,7 +464,8 @@ int main(int argc, char** argv) {
             // Compose result.
             nlohmann::json out;
             out["jira_path"] = jiraPath.string();
-            out["model_id"]  = lc.model_id;
+            out["answer_model_id"]  = lc.model_id;
+            out["judge_model_id"]   = judgeModelId;
             out["a_agentic_llm"] = {
                 {"prompt_bytes", rawJira.size()},
                 {"response",     respA.textOnly()},
@@ -459,7 +497,14 @@ int main(int argc, char** argv) {
                 cfgPath.parent_path() / ".contextcache" / "compare";
             std::filesystem::create_directories(outDir);
             std::string stem = jiraPath.stem().string();
-            std::filesystem::path perRun = outDir / (stem + ".json");
+            // Model-tagged filename so per-model runs don't clobber each
+            // other. Strip provider prefix + version cruft so filenames
+            // stay short and human-readable.
+            std::string modelTag = lc.model_id;
+            auto lastSlash = modelTag.find('/');
+            if (lastSlash != std::string::npos) modelTag = modelTag.substr(lastSlash + 1);
+            for (auto& c : modelTag) if (c == ':' || c == '.') c = '-';
+            std::filesystem::path perRun = outDir / (stem + "__" + modelTag + ".json");
             {
                 std::ofstream f(perRun);
                 f << out.dump(2);
@@ -468,6 +513,8 @@ int main(int argc, char** argv) {
                 std::ofstream f(outDir / "summary.jsonl", std::ios::app);
                 nlohmann::json summary;
                 summary["jira"] = stem;
+                summary["answer_model"] = lc.model_id;
+                summary["judge_model"]  = judgeModelId;
                 summary["a_tokens_in"]  = aInTokens;
                 summary["a_tokens_out"] = aOutTokens;
                 summary["a_turns"]      = turnCount;
@@ -493,7 +540,7 @@ int main(int argc, char** argv) {
                 f << summary.dump() << "\n";
             }
 
-            std::cout << "\n=== Summary ===\n";
+            std::cout << "\n=== " << lc.model_id << " ===\n";
             std::cout << "A (agentic LLM): " << aInTokens
                       << " in / " << aOutTokens << " out, "
                       << turnCount << " turns, "
@@ -501,15 +548,27 @@ int main(int argc, char** argv) {
             std::cout << "B (ctxcache):    " << respB.input_tokens
                       << " in / " << respB.output_tokens << " out, "
                       << (msB / 1000.0) << "s\n";
-            std::cout << "Judge:           " << respJ.input_tokens
-                      << " in / " << respJ.output_tokens << " out, "
+            std::cout << "Judge (" << judgeModelId << "): "
+                      << respJ.input_tokens << " in / "
+                      << respJ.output_tokens << " out, "
                       << (msJ / 1000.0) << "s\n";
-            if (judgeParsed.contains("winner")) {
-                std::cout << "Winner: " << judgeParsed["winner"] << "\n";
-                if (judgeParsed.contains("reason"))
-                    std::cout << "Reason: " << judgeParsed["reason"] << "\n";
-            }
+            std::string winnerStr = judgeParsed.contains("winner")
+                ? judgeParsed["winner"].dump() : std::string("?");
+            std::cout << "Winner: " << winnerStr << "\n";
             std::cout << "Written: " << perRun.string() << "\n";
+
+            {
+                std::ostringstream line;
+                line << lc.model_id << "  A=" << aInTokens/1000 << "k"
+                     << " B=" << respB.input_tokens/1000 << "k"
+                     << " ratio=" << (respB.input_tokens ? aInTokens / respB.input_tokens : 0) << "x"
+                     << " winner=" << winnerStr;
+                summaryLines.push_back(line.str());
+            }
+          }  // for answerModels
+
+            std::cout << "\n########## ALL MODELS ##########\n";
+            for (const auto& line : summaryLines) std::cout << "  " << line << "\n";
         } catch (const std::exception& e) {
             std::cerr << "error: " << e.what() << "\n"; return 1;
         }

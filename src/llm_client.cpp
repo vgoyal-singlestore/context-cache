@@ -81,7 +81,11 @@ struct LlmClient::Impl {
         json body;
         body["anthropic_version"] = "bedrock-2023-05-31";
         body["max_tokens"] = cfg.max_tokens;
-        body["temperature"] = cfg.temperature;
+        // Newer Anthropic models (Opus 4.7+, some Sonnets) reject
+        // `temperature` — Bedrock returns 400 "temperature is deprecated".
+        // Omit it entirely; the model uses its default (deterministic
+        // enough for our judge and Jira-parse use cases).
+        if (cfg.temperature > 0.0) body["temperature"] = cfg.temperature;
         if (!system.empty()) body["system"] = system;
 
         json msgArr = json::array();

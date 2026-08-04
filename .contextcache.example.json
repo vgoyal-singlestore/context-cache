@@ -39,9 +39,9 @@
     "max_history_candidates": 10
   },
   "compiler": {
-    "max_prompt_tokens": 20000,
-    "max_code_chunks": 18,
-    "max_test_chunks": 5,
+    "max_prompt_tokens": 40000,
+    "max_code_chunks": 30,
+    "max_test_chunks": 8,
     "max_history_items": 3,
     "max_chunks_per_file": 4
   },
