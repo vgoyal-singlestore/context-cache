@@ -21,10 +21,11 @@ struct IndexingConfig {
     bool index_git = true;
     int git_max_commits = 5000;
 
-    // Local vector search. If enabled, we embed chunks + high-value
-    // comments at index time using an ONNX Runtime model. `embed_model_dir`
-    // must contain model.onnx and vocab.txt (bge-small-en-v1.5 by default).
-    bool embed_enabled = false;
+    // Local vector search (on by default). Embeds chunks + high-value
+    // comments at index time via ONNX Runtime. `embed_model_dir` must
+    // contain model.onnx and vocab.txt (bge-small-en-v1.5 by default).
+    // Set false only to skip embedding cost / when the model isn't present.
+    bool embed_enabled = true;
     std::string embed_model_dir = "models/bge-small-en-v1.5";
     int embed_batch_size = 32;
     int embed_batch_flush_ms = 0;  // reserved

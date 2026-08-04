@@ -28,7 +28,7 @@
     "max_chunk_chars": 20000,
     "index_git": true,
     "git_max_commits": 5000,
-    "embed_enabled": false,
+    "embed_enabled": true,
     "embed_model_dir": "models/bge-small-en-v1.5",
     "embed_batch_size": 32
   },
@@ -54,14 +54,5 @@
   },
   "output": {
     "dir": ".contextcache/output"
-  },
-  "llm": {
-    "enabled": false,
-    "provider": "bedrock",
-    "model_id": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "region": "us-east-2",
-    "max_tokens": 4096,
-    "temperature": 0.0,
-    "timeout_seconds": 120
   }
 }

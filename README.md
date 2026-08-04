@@ -81,28 +81,37 @@ git clone <this-repo> contextcache && cd contextcache
 ./install.sh
 ```
 
-The script installs ONNX Runtime + the embedding model, builds the
-binary, copies the example config, and checks SingleStore connectivity.
-If any apt package is missing, it prints the exact `sudo apt install`
-line and stops — it never invokes sudo itself.
+The script installs ONNX Runtime + the local embedding model
+(`bge-small-en-v1.5`), builds `./build/ctxcache`, and copies the example
+config if you don't already have one. If any apt package is missing, it
+prints the exact `sudo apt install` line and stops — it never invokes
+sudo itself.
 
 After it finishes:
 
-1. Edit `.contextcache.json` and set `repository.root` to the repo you want indexed
-2. Ensure a `contextcache` database exists (script prints the CREATE command)
-3. Run `./build/ctxcache index` — a few minutes on a large repo, seconds on incremental runs
+1. Start a local SingleStore cluster on `127.0.0.1:3306`, then
+   `CREATE DATABASE IF NOT EXISTS contextcache;`
+2. Edit `.contextcache.json` and set `repository.root` to the repo you
+   want indexed
+3. Run `./build/ctxcache index` — first run chunks + embeds the repo
+   (a few minutes on a large tree); later runs are incremental
+4. `./build/ctxcache prepare path/to/jira.txt`
 
 Requires Debian/Ubuntu (or manual dep install for other distros), g++
-11+, CMake 3.16+, Git, and a SingleStore 8.x-11.x cluster with
-columnstore + FULLTEXT + VECTOR support. `nlohmann/json` is vendored;
-ONNX Runtime and the bge model are optional (only needed when
-`embed_enabled: true`).
+11+, CMake 3.16+, Git, and a SingleStore 8.x–11.x cluster with
+columnstore + FULLTEXT + VECTOR. `nlohmann/json` is vendored.
 
-## Other commands
+Embeddings are on by default (`indexing.embed_enabled`). That is the
+main accuracy lever alongside exact-identifier and FULLTEXT signals —
+semantic similarity finds relevant code even when the Jira doesn't
+name the same symbols. Set `"embed_enabled": false` only if you need
+a faster keyword-only index.
+
+## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `ctxcache index [--rebuild]` | Scan repo, chunk, extract comments, read commits, write to DB |
+| `ctxcache index [--rebuild]` | Scan repo, chunk, embed, extract comments, read commits, write to DB |
 | `ctxcache prepare <jira.txt>` | Retrieval + rank + compile prompt |
 | `ctxcache inspect <jira.txt>` | Same, but print top candidates without writing outputs |
 | `ctxcache scan` | Walk the repo, report file counts (tune excludes) |
@@ -124,22 +133,25 @@ Three places to edit for repo-specific behavior:
 - `src/retriever.cpp` — `SignalWeights` struct at the top; change a
   weight, rebuild, rerun `ctxcache inspect` to see the effect
 
+Prompt size is controlled in `.contextcache.json` under `compiler`
+(`max_prompt_tokens`, `max_code_chunks`, `max_test_chunks`, …).
+
 ## How it works
 
 Two paths.
 
 **Indexing** (`ctxcache index`) — walk repo → hash → skip unchanged →
-chunk (120 lines, 15 overlap) → extract comments → run `git log` for
-recent commit history → write everything to SingleStore. Content is
-stored twice: raw for display, and CamelCase-/snake_case-split into a
-`tokens` column that feeds the FULLTEXT index (the FT tokenizer treats
-`writeNullableArray` as one token otherwise).
+chunk (120 lines, 15 overlap) → extract comments → embed each chunk
+with the local ONNX model → run `git log` for recent commit history →
+write everything to SingleStore. Content is stored twice: raw for
+display, and CamelCase-/snake_case-split into a `tokens` column that
+feeds the FULLTEXT index (the FT tokenizer treats `writeNullableArray`
+as one token otherwise). Vectors live in a `VECTOR(384)` column.
 
-**Preparation** (`ctxcache prepare`) — parse Jira → 8 retrieval paths
+**Preparation** (`ctxcache prepare`) — parse Jira → retrieval paths
 against the DB (exact identifier / identifier-tokens / phrase / error /
 keywords / filename / git history / attached comments / vector
-similarity when `embed_enabled`) → merge by chunk_key → apply the
-weighted score formula:
+similarity) → merge by chunk_key → apply the weighted score formula:
 
 ```
 score = 10*exact_id + 9*exact_error + 8*comment_phrase + 7*phrase
@@ -157,10 +169,13 @@ overlaps, renders Markdown.
 ```
 contextcache/
   CMakeLists.txt
+  install.sh                  # one-shot deps + build (incl. embedding model)
   .contextcache.example.json  # tracked template — copy to .contextcache.json
   .contextcache.smoke.json    # small-scope template for build verification
   src/
+  models/                     # local embedding model (gitignored)
   third_party/nlohmann/
+  third_party/onnxruntime/    # downloaded by install.sh (gitignored)
   .contextcache/output/       # generated: compiled_prompt.md, retrieval_metadata.json
   .contextcache/snapshot/     # generated: JSONL dump of every table
 ```

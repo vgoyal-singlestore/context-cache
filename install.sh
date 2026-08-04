@@ -115,6 +115,5 @@ Next:
   3. ./build/ctxcache index      # first run: a few minutes
      ./build/ctxcache prepare path/to/jira.txt
 
-See README.md for the full command list and optional features
-(vector search, Bedrock LLM comparisons).
+See README.md for the full command list.
 EOF
